@@ -1,7 +1,7 @@
 {
   "tree": {
     "text_files_scanned": 22,
-    "text_bytes_scanned": 1572664,
+    "text_bytes_scanned": 1643479,
     "text_hits": [],
     "payload_files_scanned": 12,
     "payload_hits": [],
@@ -367,9 +367,9 @@
       "detail": "343771e9a7429ce899b42a13d004155a143fc460fdcccaeffcfca0a144013b82"
     },
     {
-      "name": "payload_hash_singularity-Magisk.apk",
+      "name": "payload_hash_HorizonX-Magisk.apk",
       "ok": true,
-      "detail": "bbf0a5ffa7f170f0a5304facab5b3968add50101e2aff09ecc0e6c9f61580e03"
+      "detail": "5f5e8550bc963484c02f899219289b11c6beec4d5e19c6815c1145c91339c218"
     },
     {
       "name": "host_script_present",

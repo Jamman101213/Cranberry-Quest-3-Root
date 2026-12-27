@@ -53,17 +53,17 @@ REQUIRED_ASSETS = {
     "filterprobe2",
     "fixdir",
     "guard.sh",
+    "HorizonX-Magisk.apk",
     "librootbeer_su.so",
     "rb_daemon",
     "rb_su",
     "session.sh",
-    "singularity-Magisk.apk",
     "singularity_magisk.sh",
     "submount",
 }
 EXPECTED_ASSET_HASHES = {
     "filterprobe2": "343771e9a7429ce899b42a13d004155a143fc460fdcccaeffcfca0a144013b82",
-    "singularity-Magisk.apk": "bbf0a5ffa7f170f0a5304facab5b3968add50101e2aff09ecc0e6c9f61580e03",
+    "HorizonX-Magisk.apk": "5f5e8550bc963484c02f899219289b11c6beec4d5e19c6815c1145c91339c218",
 }
 EXPECTED_HOST_SNIPPETS = (
     "$ReleaseDir = Split-Path -Parent $PSScriptRoot",

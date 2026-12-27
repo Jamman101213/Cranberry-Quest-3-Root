@@ -7,7 +7,7 @@
 #   2. starts and verifies the uid-0 fallback daemon FIRST, so root exists even
 #      if every later Magisk step fails (or if adbd restarts during the run)
 #   3. bootstraps /data/adb when a clean device has none
-#   4. runs the Singularity Magisk payload (runtime-only: /data + tmpfs) and
+#   4. runs the HorizonX Magisk payload (runtime-only: /data + tmpfs) and
 #      re-verifies that SELinux stays permissive afterwards
 #   5. builds an in-memory bind-mount mirror of /system/bin on a tmpfs and
 #      binds the *exact magisk64 inode* in as `su`, so the daemon's is_client()
@@ -80,6 +80,476 @@ am() {
   else
     /system/bin/am "$@"
   fi
+}
+
+# --- mount helpers -----------------------------------------------------------
+# /data/adb/magisk/busybox is extracted by the Magisk payload. Before a fresh
+# payload it exists only if an earlier runtime install left it behind; every
+# helper that needs BusyBox falls back safely when it is absent.
+BB=/data/adb/magisk/busybox
+MAGISKTMP=/debug_ramdisk
+INTLROOT="$MAGISKTMP/.magisk"
+
+mounted_at() {
+  awk -v m="$1" '$2 == m { f=1 } END { exit !f }' /proc/mounts 2>/dev/null
+}
+
+mounted_tmpfs_at() {
+  awk -v m="$1" '$2 == m && $3 == "tmpfs" { f=1 } END { exit !f }' /proc/mounts 2>/dev/null
+}
+
+mount_is_private() {
+  awk -v m="$1" '
+    $5 == m {
+      seen = 1
+      for (i = 7; i <= NF; i++) {
+        if ($i == "-") break
+        if ($i ~ /^(shared|master):/) prop = 1
+      }
+    }
+    END { exit !(seen && !prop) }
+  ' /proc/self/mountinfo 2>/dev/null
+}
+
+system_ext_overlay_in() {
+  awk -v m=/system_ext/bin '$2 == m { f=1 } END { exit !f }' "$1" 2>/dev/null
+}
+
+system_ext_bin_real() {
+  mounted_at /system_ext/bin && return 1
+  se_ext=$(stat -c '%d' /system_ext 2>/dev/null)
+  se_bin=$(stat -c '%d' /system_ext/bin 2>/dev/null)
+  [ -n "$se_ext" ] && [ "$se_ext" = "$se_bin" ] || return 1
+  [ -f /system_ext/bin/parfait ] || return 1
+  [ -f /system_ext/bin/settingsserver ] || return 1
+  for se_n in su magisk magiskpolicy resetprop supolicy; do
+    { [ -e "/system_ext/bin/$se_n" ] || [ -L "/system_ext/bin/$se_n" ]; } && return 1
+  done
+  return 0
+}
+
+# Kernel-thread namespace (pid 2/10) is distinct from this session's init
+# namespace; it still receives mount propagation and must be checked too.
+init_ns_pid() {
+  ns_self=$(readlink /proc/self/ns/mnt 2>/dev/null)
+  for ns_p in 2 10 1; do
+    [ -e "/proc/$ns_p/ns/mnt" ] || continue
+    ns_v=$(readlink "/proc/$ns_p/ns/mnt" 2>/dev/null)
+    [ -n "$ns_v" ] && [ "$ns_v" != "$ns_self" ] || continue
+    echo "$ns_p"
+    return 0
+  done
+  return 1
+}
+
+# Only ever change propagation on a real mountpoint; making a plain directory
+# private would alter the shared root mount and stop /system/bin propagation.
+make_debug_ramdisk_private() {
+  [ -x "$BB" ] || return 1
+  mounted_at "$MAGISKTMP" || return 1
+  "$BB" mount --make-private "$MAGISKTMP" 2>/dev/null
+}
+
+# Magisk's inject_magisk_bins()/commit_tmpfs() can leave a tmpfs overlay on
+# /system_ext/bin; it shadows the real ext4 directory and carries su links.
+# Remove every propagated copy across all mount namespaces and verify the real
+# directory (no su, parfait/settingsserver present) in this namespace, the
+# kernel-thread namespace and every zygote namespace.
+repair_system_ext_bin() {
+  if [ ! -x "$BB" ]; then
+    if system_ext_overlay_in /proc/self/mounts; then
+      umount -l /system_ext/bin 2>/dev/null \
+        && echo "[session] removed /system_ext/bin overlay in current namespace"
+    fi
+    if system_ext_bin_real; then
+      return 0
+    fi
+    echo "[session] WARNING: /system_ext/bin overlay or unexpected contents (busybox unavailable for cross-namespace repair)"
+    return 1
+  fi
+  _rs_had=0
+  _rs_i=0
+  while [ "$_rs_i" -lt 4 ] && system_ext_overlay_in /proc/self/mounts; do
+    _rs_had=1
+    "$BB" umount -l /system_ext/bin 2>/dev/null || break
+    _rs_i=$((_rs_i + 1))
+  done
+  if system_ext_overlay_in /proc/self/mounts; then
+    echo "[session] WARNING: /system_ext/bin overlay still mounted in current namespace"
+    return 1
+  fi
+  _rs_rounds=0
+  while [ "$_rs_rounds" -lt 4 ]; do
+    _rs_files=$("$BB" awk -v m=/system_ext/bin '$2 == m { print FILENAME }' /proc/[0-9]*/mounts 2>/dev/null | sort -u)
+    [ -n "$_rs_files" ] || break
+    _rs_moved=0
+    _rs_seen=" "
+    for _rs_f in $_rs_files; do
+      [ -r "$_rs_f" ] || continue
+      system_ext_overlay_in "$_rs_f" || continue
+      _rs_p=${_rs_f#/proc/}; _rs_p=${_rs_p%/mounts}
+      case "$_rs_p" in ''|*[!0-9]*) continue ;; esac
+      _rs_ns=$(readlink "/proc/$_rs_p/ns/mnt" 2>/dev/null) || continue
+      case "$_rs_seen" in *" $_rs_ns "*) continue ;; esac
+      _rs_seen="$_rs_seen$_rs_ns "
+      if "$BB" nsenter -t "$_rs_p" -m -- "$BB" umount -l /system_ext/bin 2>/dev/null; then
+        _rs_had=1
+        _rs_moved=1
+      fi
+    done
+    [ "$_rs_moved" = 1 ] || break
+    _rs_rounds=$((_rs_rounds + 1))
+  done
+  _rs_files=$("$BB" awk -v m=/system_ext/bin '$2 == m { print FILENAME }' /proc/[0-9]*/mounts 2>/dev/null | sort -u)
+  if [ -n "$_rs_files" ]; then
+    _rs_cnt=0
+    _rs_seen=" "
+    for _rs_f in $_rs_files; do
+      _rs_p=${_rs_f#/proc/}; _rs_p=${_rs_p%/mounts}
+      case "$_rs_p" in ''|*[!0-9]*) continue ;; esac
+      _rs_ns=$(readlink "/proc/$_rs_p/ns/mnt" 2>/dev/null) || _rs_ns="pid:$_rs_p"
+      case "$_rs_seen" in *" $_rs_ns "*) continue ;; esac
+      _rs_seen="$_rs_seen$_rs_ns "
+      _rs_cnt=$((_rs_cnt + 1))
+    done
+    echo "[session] WARNING: /system_ext/bin overlay remains in $_rs_cnt mount namespace(s)"
+    return 1
+  fi
+  if ! system_ext_bin_real; then
+    echo "[session] WARNING: /system_ext/bin does not look like the real system directory"
+    return 1
+  fi
+  _rs_ip=$(init_ns_pid)
+  if [ -n "$_rs_ip" ] && [ -d "/proc/$_rs_ip/root/system_ext/bin" ]; then
+    [ -f "/proc/$_rs_ip/root/system_ext/bin/parfait" ] \
+      || { echo "[session] WARNING: /system_ext/bin/parfait missing in pid $_rs_ip namespace"; return 1; }
+    [ -f "/proc/$_rs_ip/root/system_ext/bin/settingsserver" ] \
+      || { echo "[session] WARNING: /system_ext/bin/settingsserver missing in pid $_rs_ip namespace"; return 1; }
+    if [ -e "/proc/$_rs_ip/root/system_ext/bin/su" ] || [ -L "/proc/$_rs_ip/root/system_ext/bin/su" ]; then
+      echo "[session] WARNING: /system_ext/bin/su visible in pid $_rs_ip namespace"
+      return 1
+    fi
+  fi
+  for _rs_z in $(pidof zygote64 zygote 2>/dev/null); do
+    [ -d "/proc/$_rs_z/root/system_ext/bin" ] || continue
+    [ -f "/proc/$_rs_z/root/system_ext/bin/parfait" ] \
+      || { echo "[session] WARNING: /system_ext/bin/parfait missing in zygote $_rs_z namespace"; return 1; }
+    [ -f "/proc/$_rs_z/root/system_ext/bin/settingsserver" ] \
+      || { echo "[session] WARNING: /system_ext/bin/settingsserver missing in zygote $_rs_z namespace"; return 1; }
+    if [ -e "/proc/$_rs_z/root/system_ext/bin/su" ] || [ -L "/proc/$_rs_z/root/system_ext/bin/su" ]; then
+      echo "[session] WARNING: /system_ext/bin/su visible in zygote $_rs_z namespace"
+      return 1
+    fi
+  done
+  if [ "$_rs_had" = 1 ]; then
+    echo "[session] removed stale /system_ext/bin overlay; real ext4 directory restored"
+  fi
+  return 0
+}
+
+sweep_worker_here() {
+  if [ ! -x "$BB" ]; then
+    for _sw_m in "$INTLROOT/worker" "$INTLROOT/modules"; do
+      while mounted_at "$_sw_m"; do
+        umount -l "$_sw_m" 2>/dev/null || break
+      done
+    done
+    return 0
+  fi
+  _sw_prefix="$INTLROOT/worker"
+  _sw_found=0
+  _sw_n=0
+  while [ "$_sw_n" -lt 64 ]; do
+    _sw_mp=$("$BB" awk -v p="$_sw_prefix" '
+      $5 == p || index($5, p "/") == 1 {
+        if (length($5) > max) { max = length($5); line = $5 }
+      }
+      END { if (line != "") print line }
+    ' /proc/self/mountinfo 2>/dev/null)
+    [ -n "$_sw_mp" ] || break
+    "$BB" umount -l "$_sw_mp" 2>/dev/null || break
+    _sw_found=$((_sw_found + 1))
+    _sw_n=$((_sw_n + 1))
+  done
+  [ "$_sw_found" -gt 0 ] && echo "[session] removed $_sw_found leaked worker mount(s) in current namespace"
+  return 0
+}
+
+cleanup_stale_magisk_dirs() {
+  for _cd_d in "$INTLROOT/proptarget" "$INTLROOT/propw"; do
+    [ -e "$_cd_d" ] || [ -L "$_cd_d" ] || continue
+    if mounted_at "$_cd_d"; then
+      echo "[session] WARNING: unexpected mountpoint $_cd_d left in place"
+    elif rm -rf "$_cd_d" 2>/dev/null; then
+      echo "[session] removed leftover $_cd_d"
+    fi
+  done
+  return 0
+}
+
+# Sweep worker/module mounts from every mount namespace (init/global, zygotes
+# and app namespaces that inherited a leaked copy). Only BusyBox nsenter can
+# target another namespace; without it the payload's own cleanup handles it.
+sweep_worker_leaks() {
+  sweep_worker_here
+  if [ ! -x "$BB" ]; then
+    cleanup_stale_magisk_dirs
+    return 0
+  fi
+  _wl_prefix="$INTLROOT/worker"
+  _wl_total=0
+  _wl_rounds=0
+  while [ "$_wl_rounds" -lt 6 ]; do
+    _wl_files=$("$BB" awk -v p="$_wl_prefix" '
+      $2 == p || index($2, p "/") == 1 { print FILENAME }
+    ' /proc/[0-9]*/mounts 2>/dev/null | sort -u)
+    [ -n "$_wl_files" ] || break
+    _wl_moved=0
+    _wl_seen=" "
+    for _wl_f in $_wl_files; do
+      [ -r "$_wl_f" ] || continue
+      _wl_p=${_wl_f#/proc/}; _wl_p=${_wl_p%/mounts}
+      case "$_wl_p" in ''|*[!0-9]*) continue ;; esac
+      _wl_ns=$(readlink "/proc/$_wl_p/ns/mnt" 2>/dev/null) || continue
+      case "$_wl_seen" in *" $_wl_ns "*) continue ;; esac
+      _wl_seen="$_wl_seen$_wl_ns "
+      _wl_mp=$("$BB" awk -v p="$_wl_prefix" '
+        $5 == p || index($5, p "/") == 1 {
+          if (length($5) > max) { max = length($5); line = $5 }
+        }
+        END { if (line != "") print line }
+      ' "/proc/$_wl_p/mountinfo" 2>/dev/null)
+      [ -n "$_wl_mp" ] || continue
+      if "$BB" nsenter -t "$_wl_p" -m -- "$BB" umount -l "$_wl_mp" 2>/dev/null; then
+        _wl_total=$((_wl_total + 1))
+        _wl_moved=1
+      fi
+    done
+    [ "$_wl_moved" = 1 ] || break
+    _wl_rounds=$((_wl_rounds + 1))
+  done
+  [ "$_wl_total" -gt 0 ] && echo "[session] removed $_wl_total leaked worker mount(s) from other namespaces"
+  cleanup_stale_magisk_dirs
+  return 0
+}
+
+# True when a namespace's mountinfo still shows a real Magisk leak at
+# /debug_ramdisk: either a tmpfs at the path or any child mount beneath it.
+# A leftover bind of the empty base directory is harmless and excluded.
+debug_ramdisk_leak_in() {
+  "$BB" awk -v m="$MAGISKTMP" '
+    $5 == m || index($5, m "/") == 1 {
+      if (index($5, m "/") == 1) bad = 1
+      for (i = 7; i <= NF; i++) {
+        if ($i == "-") {
+          if ($(i + 1) == "tmpfs") bad = 1
+          break
+        }
+      }
+    }
+    END { exit bad ? 0 : 1 }
+  ' "$1" 2>/dev/null
+}
+
+# Sweep real leaks (tmpfs at /debug_ramdisk or any mount beneath it) out of
+# every other mount namespace. Propagated empty bind copies of the base
+# directory are harmless and left alone. Unmounting a /debug_ramdisk mount in a
+# peer namespace can propagate to our own mount, so this must only run when
+# this namespace has no /debug_ramdisk mount that must survive.
+sweep_debug_ramdisk_copies() {
+  [ -x "$BB" ] || return 1
+  _sdc_self=$(readlink /proc/self/ns/mnt 2>/dev/null) || return 1
+  _sdc_total=0
+  _sdc_left_ns=0
+  _sdc_rounds=0
+  while [ "$_sdc_rounds" -lt 16 ]; do
+    _sdc_files=$("$BB" awk -v m="$MAGISKTMP" '
+      $2 == m || index($2, m "/") == 1 { print FILENAME }
+    ' /proc/[0-9]*/mounts 2>/dev/null | sort -u)
+    [ -n "$_sdc_files" ] || break
+    _sdc_moved=0
+    _sdc_done_ns=" "
+    for _sdc_f in $_sdc_files; do
+      [ -r "$_sdc_f" ] || continue
+      _sdc_p=${_sdc_f#/proc/}; _sdc_p=${_sdc_p%/mounts}
+      case "$_sdc_p" in ''|*[!0-9]*) continue ;; esac
+      _sdc_ns=$(readlink "/proc/$_sdc_p/ns/mnt" 2>/dev/null) || continue
+      [ "$_sdc_ns" != "$_sdc_self" ] || continue
+      case "$_sdc_done_ns" in *" $_sdc_ns "*) continue ;; esac
+      debug_ramdisk_leak_in "/proc/$_sdc_p/mountinfo" || continue
+      _sdc_mp=$("$BB" awk -v m="$MAGISKTMP" '
+        $5 == m || index($5, m "/") == 1 {
+          if (length($5) > max) { max = length($5); line = $5 }
+        }
+        END { if (line != "") print line }
+      ' "/proc/$_sdc_p/mountinfo" 2>/dev/null)
+      [ -n "$_sdc_mp" ] || continue
+      if "$BB" nsenter -t "$_sdc_p" -m -- "$BB" umount -l "$_sdc_mp" 2>/dev/null; then
+        _sdc_total=$((_sdc_total + 1))
+        _sdc_moved=1
+        _sdc_done_ns="$_sdc_done_ns$_sdc_ns "
+      fi
+    done
+    [ "$_sdc_moved" = 1 ] || break
+    _sdc_rounds=$((_sdc_rounds + 1))
+  done
+  _sdc_left=$("$BB" awk -v m="$MAGISKTMP" '
+    $2 == m || index($2, m "/") == 1 { print FILENAME }
+  ' /proc/[0-9]*/mounts 2>/dev/null | sort -u)
+  if [ -n "$_sdc_left" ]; then
+    _sdc_seen=" "
+    for _sdc_f in $_sdc_left; do
+      [ -r "$_sdc_f" ] || continue
+      _sdc_p=${_sdc_f#/proc/}; _sdc_p=${_sdc_p%/mounts}
+      case "$_sdc_p" in ''|*[!0-9]*) continue ;; esac
+      _sdc_ns=$(readlink "/proc/$_sdc_p/ns/mnt" 2>/dev/null) || continue
+      [ "$_sdc_ns" != "$_sdc_self" ] || continue
+      case "$_sdc_seen" in *" $_sdc_ns "*) continue ;; esac
+      _sdc_seen="$_sdc_seen$_sdc_ns "
+      if debug_ramdisk_leak_in "/proc/$_sdc_p/mountinfo"; then
+        _sdc_left_ns=$((_sdc_left_ns + 1))
+      fi
+    done
+  fi
+  [ "$_sdc_total" -gt 0 ] && echo "[session] removed $_sdc_total propagated $MAGISKTMP mount(s)"
+  if [ "$_sdc_left_ns" -gt 0 ]; then
+    echo "[session] WARNING: $MAGISKTMP tmpfs/child mount still visible in $_sdc_left_ns other mount namespace(s)"
+    return 1
+  fi
+  return 0
+}
+
+# True only when the topmost /debug_ramdisk mount here is a private tmpfs,
+# every mount at/below it is private, and no other namespace sees a tmpfs at
+# that path or any child mount beneath it.
+debug_ramdisk_privacy_ok() {
+  [ -x "$BB" ] || return 1
+  _sdp_why=""
+  _sdp_ok=$("$BB" awk -v m="$MAGISKTMP" '
+    $5 == m || index($5, m "/") == 1 {
+      shared = 0; sep = 0
+      for (i = 7; i <= NF; i++) {
+        if ($i == "-") { sep = i; break }
+        if ($i ~ /^(shared|master):/) shared = 1
+      }
+      if (shared) any_shared = 1
+      if ($5 == m) {
+        id = $1 + 0
+        if (!found || id > maxid) {
+          found = 1; maxid = id
+          topfs = (sep > 0 ? $(sep + 1) : "")
+        }
+      }
+    }
+    END { print (found && !any_shared && topfs == "tmpfs") ? 1 : 0 }
+  ' /proc/self/mountinfo 2>/dev/null)
+  if [ "$_sdp_ok" != 1 ]; then
+    _sdp_why="self-top-not-private-tmpfs-or-shared-mount"
+    return 1
+  fi
+  _sdp_self=$(readlink /proc/self/ns/mnt 2>/dev/null) || return 1
+  _sdp_files=$("$BB" awk -v m="$MAGISKTMP" '
+    $2 == m || index($2, m "/") == 1 { print FILENAME }
+  ' /proc/[0-9]*/mounts 2>/dev/null | sort -u)
+  for _sdp_f in $_sdp_files; do
+    [ -r "$_sdp_f" ] || continue
+    _sdp_p=${_sdp_f#/proc/}; _sdp_p=${_sdp_p%/mounts}
+    case "$_sdp_p" in ''|*[!0-9]*) continue ;; esac
+    _sdp_ns=$(readlink "/proc/$_sdp_p/ns/mnt" 2>/dev/null) || continue
+    [ "$_sdp_ns" = "$_sdp_self" ] && continue
+    if debug_ramdisk_leak_in "/proc/$_sdp_p/mountinfo"; then
+      _sdp_why="other-ns pid=$_sdp_p ns=$_sdp_ns"
+      return 1
+    fi
+  done
+  return 0
+}
+
+# Verify the /system/bin tmpfs mirror exists in this namespace and propagated
+# to the kernel-thread namespace (pid 2/10) and every zygote namespace, with
+# magisk/su resolving to the live magiskd executable inode.
+# Count /system/bin tmpfs layers with BusyBox from /data when available. A
+# multi-layer teardown can leave a placeholder tmpfs exposed at /system/bin
+# after one rollback (mount propagation strips the per-file submounts from the
+# surviving layer), so invoking /system/bin/awk between rollbacks would fail
+# with Exec format error and falsely report that no layers remain.
+tmpfs_mount_count() {
+  if [ -x "$BB" ]; then
+    "$BB" awk -v m=/system/bin '$2 == m && $3 == "tmpfs" { n++ } END { print n + 0 }' "$1" 2>/dev/null
+  else
+    awk -v m=/system/bin '$2 == m && $3 == "tmpfs" { n++ } END { print n + 0 }' "$1" 2>/dev/null
+  fi
+}
+
+# Detach every stacked /system/bin tmpfs mirror layer until the real system
+# directory is exposed. The builder scans the visible /system/bin and aborts if
+# a stale mirror layer still contributes a `su` bind mount, so a fixed small
+# retry count is not enough after repeated stale/failed runs. Keep detaching
+# through the intermediate placeholder state, and only clean/rebuild the clone
+# once no tmpfs layer remains and the real /system/bin is executable again.
+detach_system_bin_mirror() {
+  _dsb_n=0
+  while :; do
+    _dsb_left=$(tmpfs_mount_count /proc/mounts)
+    case "$_dsb_left" in ''|*[!0-9]*) _dsb_left=1 ;; esac
+    [ "$_dsb_left" -gt 0 ] || break
+    [ "$_dsb_n" -lt 64 ] || break
+    /data/local/tmp/submount rollback "$CLONE" >/dev/null 2>&1 || break
+    _dsb_n=$((_dsb_n + 1))
+  done
+  _dsb_left=$(tmpfs_mount_count /proc/mounts)
+  case "$_dsb_left" in ''|*[!0-9]*) _dsb_left=1 ;; esac
+  if [ "$_dsb_left" -gt 0 ]; then
+    echo "[session] WARNING: /system/bin still has $_dsb_left tmpfs mirror layer(s)"
+    return 1
+  fi
+  if ! /system/bin/sh -c 'exit 0' >/dev/null 2>&1; then
+    echo "[session] WARNING: real /system/bin is not executable after mirror teardown"
+    return 1
+  fi
+  [ "$_dsb_n" -gt 0 ] && echo "[session] detached $_dsb_n stale /system/bin mirror layer(s)"
+  return 0
+}
+
+mirror_propagation_ok() {
+  _mp_d=$1
+  _mp_ok=1
+  if mounted_tmpfs_at /system/bin && [ "$(tmpfs_mount_count /proc/mounts)" = 1 ] \
+      && [ -e /system/bin/magisk ] && [ -e /system/bin/su ] \
+      && [ "$(stat -Lc '%d:%i' /system/bin/magisk 2>/dev/null)" = "$_mp_d" ] \
+      && [ "$(stat -Lc '%d:%i' /system/bin/su 2>/dev/null)" = "$_mp_d" ]; then
+    :
+  else
+    echo "[session] mirror not healthy in current namespace (layers=$(tmpfs_mount_count /proc/mounts) magisk=$(stat -Lc '%d:%i' /system/bin/magisk 2>/dev/null) su=$(stat -Lc '%d:%i' /system/bin/su 2>/dev/null) want=$_mp_d)"
+    _mp_ok=0
+  fi
+  _mp_ip=$(init_ns_pid)
+  if [ -n "$_mp_ip" ]; then
+    if [ -d "/proc/$_mp_ip/root/system/bin" ] \
+        && [ "$(tmpfs_mount_count "/proc/$_mp_ip/mounts")" = 1 ] \
+        && [ "$(stat -Lc '%d:%i' "/proc/$_mp_ip/root/system/bin/magisk" 2>/dev/null)" = "$_mp_d" ] \
+        && [ -e "/proc/$_mp_ip/root/system/bin/su" ]; then
+      :
+    else
+      echo "[session] mirror not propagated to pid $_mp_ip namespace (layers=$(tmpfs_mount_count "/proc/$_mp_ip/mounts"))"
+      _mp_ok=0
+    fi
+  fi
+  _mp_zseen=" "
+  for _mp_z in $(pidof zygote64 zygote 2>/dev/null); do
+    case "$_mp_zseen" in *" $_mp_z "*) continue ;; esac
+    _mp_zseen="$_mp_zseen$_mp_z "
+    [ -d "/proc/$_mp_z/root/system/bin" ] || continue
+    if [ "$(tmpfs_mount_count "/proc/$_mp_z/mounts")" = 1 ] \
+        && [ "$(stat -Lc '%d:%i' "/proc/$_mp_z/root/system/bin/magisk" 2>/dev/null)" = "$_mp_d" ] \
+        && [ -e "/proc/$_mp_z/root/system/bin/su" ]; then
+      :
+    else
+      echo "[session] mirror not propagated to zygote $_mp_z namespace (layers=$(tmpfs_mount_count "/proc/$_mp_z/mounts"))"
+      _mp_ok=0
+    fi
+  done
+  [ "$_mp_ok" = 1 ]
 }
 
 echo "===== partition safety precheck ====="
@@ -192,19 +662,57 @@ echo "magisk_attempt=$MAGISK_ATTEMPT"
 PAYLOAD_RC=skip
 APPUID=""
 if [ "$MAGISK_ATTEMPT" = yes ]; then
+  # Retire any supervisor from an earlier session before touching mounts: its
+  # maintenance loop could otherwise sweep or rebuild mounts underneath this
+  # session. session.sh starts a fresh guard after the payload succeeds.
+  if [ -f /data/local/tmp/rootbeer_guard.pid ]; then
+    OLD_GUARD=$(cat /data/local/tmp/rootbeer_guard.pid 2>/dev/null | tr -d '\r\n')
+    case "$OLD_GUARD" in
+      ''|*[!0-9]*) : ;;
+      *)
+        if kill -0 "$OLD_GUARD" 2>/dev/null &&
+           tr '\0' ' ' <"/proc/$OLD_GUARD/cmdline" 2>/dev/null | grep -q 'guard\.sh'; then
+          echo "stopping stale guard.sh (pid $OLD_GUARD)"
+          kill "$OLD_GUARD" 2>/dev/null || true
+          sleep 1
+          kill -9 "$OLD_GUARD" 2>/dev/null || true
+        fi
+        ;;
+    esac
+  fi
+
   # A previous crash can leave Magisk's /debug_ramdisk tmpfs populated while
   # magiskd is dead. The payload refuses to mount over live content, so tear
   # the stale tmpfs down first. This is non-persistent; the real directory is
-  # revealed again after the unmount.
+  # revealed again after the unmount. Clean leaked worker/module mounts and
+  # leftover proptarget/propw directories first using BusyBox when present.
   if ! pidof magiskd >/dev/null 2>&1; then
-    if grep -q ' /debug_ramdisk ' /proc/mounts 2>/dev/null; then
-      echo "cleaning stale /debug_ramdisk tmpfs (magiskd is not running)"
-      umount -l /debug_ramdisk 2>/dev/null
+    if [ -x "$BB" ]; then
+      sweep_worker_leaks
     fi
+    _stale_layers=0
+    while mounted_tmpfs_at "$MAGISKTMP" && [ "$_stale_layers" -lt 8 ]; do
+      echo "cleaning stale /debug_ramdisk tmpfs layer (magiskd is not running)"
+      umount -l "$MAGISKTMP" 2>/dev/null || break
+      _stale_layers=$((_stale_layers + 1))
+    done
+    if [ -x "$BB" ]; then
+      sweep_worker_leaks
+      sweep_debug_ramdisk_copies || echo "[session] WARNING: stale /debug_ramdisk copy sweep incomplete"
+    fi
+    cleanup_stale_magisk_dirs
     rm -rf /debug_ramdisk/.magisk 2>/dev/null
     rm -f /debug_ramdisk/magisk /debug_ramdisk/magisk32 /debug_ramdisk/magisk64 \
       /debug_ramdisk/magiskpolicy /debug_ramdisk/resetprop /debug_ramdisk/su \
       /debug_ramdisk/supolicy 2>/dev/null
+  fi
+
+  # Remove any stale /system_ext/bin overlay before the payload reuses Magisk
+  # binaries. On a clean device this only validates the real directory.
+  if repair_system_ext_bin; then
+    echo "system_ext_bin_pre=ok"
+  else
+    echo "system_ext_bin_pre=fail"
   fi
 
   # /data/adb is created by a Magisk install. A clean headset has no such
@@ -261,7 +769,7 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
   else
     echo "WARNING: su-prompt shim missing; new su requests may be silently denied"
   fi
-  export IONSTACK_APK=/data/local/tmp/singularity-Magisk.apk
+  export IONSTACK_APK=/data/local/tmp/HorizonX-Magisk.apk
   export SL_RESTART_ZYGOTE=0
   # Keep the payload's own stage result so a failure is diagnosable on devices
   # where Magisk cannot bootstrap.
@@ -284,6 +792,37 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
   fi
   echo "magiskd=$(pidof magiskd)"
   ls -ld /debug_ramdisk /debug_ramdisk/.magisk /debug_ramdisk/magisk64 2>&1
+  # The payload now provides BusyBox on every successful extraction. Repair
+  # and validate /system_ext/bin again in case a boot stage recreated it, and
+  # sweep any leaked worker/module mounts left in any namespace.
+  if repair_system_ext_bin; then
+    echo "system_ext_bin_post=ok"
+  else
+    echo "system_ext_bin_post=fail"
+  fi
+  cleanup_stale_magisk_dirs
+  sweep_worker_leaks
+  # /debug_ramdisk must be private in the namespace magiskd shares with this
+  # session so its worker/module child mounts can never propagate again, and
+  # no other mount namespace (zygotes/apps/kernel threads) may see a tmpfs at
+  # that path or any child mount beneath it. Bare propagated copies of the
+  # empty base directory are harmless. Never cross-namespace unmount while our
+  # own tmpfs exists: unmount propagation through the shared root would remove
+  # our mount too. The payload already tears stale copies down before a rebuild.
+  if pidof magiskd >/dev/null 2>&1; then
+    if mounted_tmpfs_at "$MAGISKTMP"; then
+      make_debug_ramdisk_private || true
+      if debug_ramdisk_privacy_ok; then
+        echo "debug_ramdisk_private=yes"
+      else
+        echo "debug_ramdisk_private=no ($_sdp_why)"
+      fi
+    else
+      echo "debug_ramdisk_private=not_mounted"
+    fi
+  else
+    echo "debug_ramdisk_private=skipped (magiskd not running)"
+  fi
   # pidof returns every zygote thread/process; nsenter needs exactly one PID.
   ZY=$(pidof zygote64 2>/dev/null | awk '{print $1}')
   echo "zygote64=$ZY"
@@ -299,45 +838,74 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
   echo "===== inject /system/bin mirror (in-memory only) ====="
   # `su --version` exits 0 even when magiskd is dead, so it cannot be used to
   # decide that a mirror is healthy. A mirror is only healthy when magiskd is
-  # alive AND /system/bin/magisk is the exact same inode as the running
-  # magiskd executable: Magisk's is_client() check rejects a non-root caller
-  # (the app) when a previous tmpfs left an older magisk64 behind. Root su
-  # would keep working, which makes the old check a false positive.
+  # alive, /system/bin is a tmpfs mirror, magisk and su are the exact same
+  # inode as the running magiskd executable, root su answers, and the mount
+  # propagated to the kernel-thread namespace and every zygote namespace.
+  # Magisk's is_client() check rejects a non-root caller (the app) when a
+  # previous tmpfs left an older magisk64 behind; a mirror that did not
+  # propagate is invisible to app processes forked from zygote.
   MAGISK_PID=$(pidof magiskd 2>/dev/null | awk '{print $1}')
+  DAEMON_ID=""
+  [ -n "$MAGISK_PID" ] && DAEMON_ID=$(stat -Lc '%d:%i' "/proc/$MAGISK_PID/exe" 2>/dev/null)
   MIRROR_ACTIVE=no
-  if [ -n "$MAGISK_PID" ] && [ -e /system/bin/su ] && [ -e /system/bin/magisk ]; then
-    MIRROR_ID=$(stat -Lc '%d:%i' /system/bin/magisk 2>/dev/null)
-    DAEMON_ID=$(stat -Lc '%d:%i' "/proc/$MAGISK_PID/exe" 2>/dev/null)
-    if [ -n "$MIRROR_ID" ] && [ "$MIRROR_ID" = "$DAEMON_ID" ]; then
-      if timeout -k 2 8 /system/bin/su -c 'id -u' 2>/dev/null | grep -qx 0; then
-        MIRROR_ACTIVE=yes
-      fi
+  if [ -n "$DAEMON_ID" ] && [ -e /system/bin/su ] && [ -e /system/bin/magisk ]; then
+    if ! mounted_tmpfs_at /system/bin; then
+      echo "stale mirror: /system/bin is not a tmpfs mount"
+    elif [ "$(stat -Lc '%d:%i' /system/bin/magisk 2>/dev/null)" != "$DAEMON_ID" ] || \
+         [ "$(stat -Lc '%d:%i' /system/bin/su 2>/dev/null)" != "$DAEMON_ID" ]; then
+      echo "stale mirror: /system/bin/magisk=$(stat -Lc '%d:%i' /system/bin/magisk 2>/dev/null) /system/bin/su=$(stat -Lc '%d:%i' /system/bin/su 2>/dev/null) magiskd=$DAEMON_ID"
+    elif ! mirror_propagation_ok "$DAEMON_ID"; then
+      echo "mirror present but not fully propagated"
+    elif timeout -k 2 8 /system/bin/su -c 'id -u' 2>/dev/null | grep -qx 0; then
+      MIRROR_ACTIVE=yes
     else
-      echo "stale mirror: /system/bin/magisk=$MIRROR_ID magiskd=$DAEMON_ID"
+      echo "mirror present but su did not answer as uid 0"
     fi
+  elif [ -n "$DAEMON_ID" ]; then
+    echo "mirror missing /system/bin/su or /system/bin/magisk"
   fi
   if [ "$MIRROR_ACTIVE" = yes ]; then
-    echo "mirror already active; skipping rebuild"
+    echo "mirror already active and fully propagated; skipping rebuild"
     submount_rc=0
+    echo "mirror_propagation=ok"
   else
     # Tear down a previous mirror first. A plain umount of the clone leaves
     # the nested `su` bind mount behind, which makes the builder abort with
     # EEXIST and leaves /system/bin unusable. `rollback` detaches the mirror
     # from /system/bin and restores the real system directory. Repeated runs
     # can stack tmpfs layers, so detach until the real directory is exposed.
-    # This only runs when magiskd is not answering, so a working mount is
-    # never lost.
-    i=0
-    while [ "$i" -lt 4 ] && grep -q ' /system/bin tmpfs ' /proc/mounts 2>/dev/null; do
-      /data/local/tmp/submount rollback "$CLONE" >/dev/null 2>&1
-      i=$((i + 1))
-    done
-    umount -l "$CLONE" 2>/dev/null
-    rm -rf "$CLONE" 2>/dev/null
-    mkdir -p "$CLONE" 2>/dev/null
-    echo "magisk64=$MAGISK64"
-    /data/local/tmp/submount build "$CLONE" "$MAGISK64"
-    submount_rc=$?
+    # This only runs when the mirror is absent/stale/incomplete, so a working
+    # mirror is never lost.
+    if detach_system_bin_mirror; then
+      umount -l "$CLONE" 2>/dev/null
+      rm -rf "$CLONE" 2>/dev/null
+      mkdir -p "$CLONE" 2>/dev/null
+      echo "magisk64=$MAGISK64"
+      /data/local/tmp/submount build "$CLONE" "$MAGISK64"
+      submount_rc=$?
+    else
+      submount_rc=1
+    fi
+    if [ "$submount_rc" = 0 ] && [ -n "$DAEMON_ID" ] \
+        && ! mirror_propagation_ok "$DAEMON_ID"; then
+      echo "WARNING: mirror propagation incomplete after build; retrying once"
+      if detach_system_bin_mirror; then
+        umount -l "$CLONE" 2>/dev/null
+        rm -rf "$CLONE" 2>/dev/null
+        mkdir -p "$CLONE" 2>/dev/null
+        /data/local/tmp/submount build "$CLONE" "$MAGISK64"
+        submount_rc=$?
+      else
+        submount_rc=1
+      fi
+    fi
+    if [ "$submount_rc" = 0 ] && [ -n "$DAEMON_ID" ]; then
+      if mirror_propagation_ok "$DAEMON_ID"; then
+        echo "mirror_propagation=ok"
+      else
+        echo "mirror_propagation=incomplete"
+      fi
+    fi
   fi
   echo "submount_rc=$submount_rc"
   ls -l /system/bin/su 2>&1
@@ -346,7 +914,7 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
   # inode, so this is the check that catches a broken mirror before the flow
   # reports success. The manager package is installed by singularity_magisk.sh
   # just above, so no separate app is required on the device.
-  APPUID=$(pm list packages -U com.singularity.magisk 2>/dev/null |
+  APPUID=$(pm list packages -U com.horizonx.magisk 2>/dev/null |
     sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -n 1)
   if [ -n "$APPUID" ]; then
     # Allow the manager's own UID before asking su as that UID. Otherwise the
@@ -364,7 +932,7 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
     echo "app_uid_su=$app_out"
     echo "app_uid_su_rc=$app_rc"
   else
-    echo "WARNING: Magisk manager package com.singularity.magisk not found; cannot run app-UID su verification"
+    echo "WARNING: Magisk manager package com.horizonx.magisk not found; cannot run app-UID su verification"
   fi
   timeout -k 2 15 /system/bin/su -c 'id' 2>&1
   echo "init_su_rc=$?"
@@ -384,7 +952,7 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
   # /system/bin/su is visible inside its mount namespace without invoking su
   # there (invoking su would open a prompt). App-UID su itself was already
   # verified from the init namespace above via asuid.
-  APP_PKG=com.singularity.magisk
+  APP_PKG=com.horizonx.magisk
   app_pid=$(pidof "$APP_PKG" 2>/dev/null | awk '{print $1}')
   app_uid=$(pm list packages -U "$APP_PKG" 2>/dev/null | tr ' ' '\n' |
     sed -n 's/^uid://p' | head -n 1)
@@ -446,8 +1014,8 @@ echo "root_backend=$FALLBACK"
 if [ "$FALLBACK" = magisk ]; then
   POLICY_SQL=/data/local/tmp/rootbeer_policy.sql
   : > "$POLICY_SQL"
-  MGR_PKG=$(pm list packages 2>/dev/null | sed -n 's/^package://p' |
-    grep -i magisk | head -n 1)
+  MGR_PKG=$(pm list packages 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' |
+    awk '$0 == "com.horizonx.magisk" { print; exit }')
   MGR_UID=
   if [ -n "$MGR_PKG" ]; then
     MGR_UID=$(pm list packages -U "$MGR_PKG" 2>/dev/null |
@@ -609,7 +1177,8 @@ ZYG_RESULT=""
 if [ "$MAGISK_ATTEMPT" = yes ] && [ -n "${IONSTACK_PAYLOAD_RESULT:-}" ]; then
   ZYG_RESULT=$(grep -h '^sl_magisk_zygisk=' "$IONSTACK_PAYLOAD_RESULT" 2>/dev/null | tail -n 1)
 fi
-mgr=$(pm list packages 2>/dev/null | sed -n 's/^package://p' | grep -i magisk | head -n 1)
+mgr=$(pm list packages 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' |
+  awk '$0 == "com.horizonx.magisk" { print; exit }')
 [ -n "$mgr" ] || mgr=missing
 {
   echo "ROOTBEER_RESULT=1"

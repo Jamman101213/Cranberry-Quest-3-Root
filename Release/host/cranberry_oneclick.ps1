@@ -6,8 +6,9 @@
   Pushes the hardened exploit and cleaned runtime payload from this Release
   directory,
   leaks the KASLR slide with one tracepoint-filter probe, runs the exploit, and
-  waits for the on-device Singularity Magisk payload and root session to
-  finish.
+  waits for the on-device HorizonX Magisk payload and root session to finish.
+  Existing Magisk manager packages are force-uninstalled before the bundled
+  HorizonX Magisk manager (com.horizonx.magisk) is installed.
 
   The run is runtime-only: it writes to /data, /data/local/tmp, /data/adb and
   tmpfs only. No partition is formatted, flashed, remounted or written. SELinux
@@ -71,7 +72,7 @@ $StaticCtype = [Convert]::ToUInt64('ffffffc009ee1d38', 16)
 $MaxSlide = [Convert]::ToUInt64('3f0000000000', 16)
 $SlideAlign = [uint64]0x200000
 $HelperSha256 = '343771e9a7429ce899b42a13d004155a143fc460fdcccaeffcfca0a144013b82'
-$ApkSha256 = 'bbf0a5ffa7f170f0a5304facab5b3968add50101e2aff09ecc0e6c9f61580e03'
+$ApkSha256 = '5f5e8550bc963484c02f899219289b11c6beec4d5e19c6815c1145c91339c218'
 $ExploitArgs = '1600 600 100 30000 200 20000 5000 100000 200 1 auto auto 1 1 8 1 5'
 
 # Lightweight phase timing, printed with the final proof.
@@ -495,7 +496,7 @@ echo PROCS_END
         'singularity_magisk.sh'  = (Join-Path $PayloadDir 'singularity_magisk.sh')
         'guard.sh'               = (Join-Path $PayloadDir 'guard.sh')
         'librootbeer_su.so'      = (Join-Path $PayloadDir 'librootbeer_su.so')
-        'singularity-Magisk.apk' = (Join-Path $PayloadDir 'singularity-Magisk.apk')
+        'HorizonX-Magisk.apk'    = (Join-Path $PayloadDir 'HorizonX-Magisk.apk')
         'asuid'                  = (Join-Path $PayloadDir 'asuid')
         'submount'               = (Join-Path $PayloadDir 'submount')
         'fixdir'                 = (Join-Path $PayloadDir 'fixdir')
@@ -512,13 +513,13 @@ echo PROCS_END
         $localHashes[$name] = File-Sha256 $localPath
     }
     $helperHash = $localHashes['wq7x_kprobe']
-    $apkHash = $localHashes['singularity-Magisk.apk']
+    $apkHash = $localHashes['HorizonX-Magisk.apk']
     $exploitHash = $localHashes['wq7x_run']
     if ($helperHash -ne $HelperSha256) {
         throw "filterprobe2 SHA-256 mismatch: $helperHash (expected $HelperSha256)"
     }
     if ($apkHash -ne $ApkSha256) {
-        throw "singularity-Magisk.apk SHA-256 mismatch: $apkHash (expected $ApkSha256)"
+        throw "HorizonX-Magisk.apk SHA-256 mismatch: $apkHash (expected $ApkSha256)"
     }
     $magic = [IO.File]::ReadAllBytes($ExploitPath)
     if ($magic.Length -lt 4 -or $magic[0] -ne 0x7f -or $magic[1] -ne 0x45 -or $magic[2] -ne 0x4c -or $magic[3] -ne 0x46) {
@@ -566,7 +567,7 @@ chmod 0777 /data/local/tmp 2>/dev/null
 mkdir -p /data/local/tmp/rb 2>/dev/null
 chmod 0777 /data/local/tmp/rb 2>/dev/null
 chmod 755 wq7x_run wq7x_kprobe cranberry_payload.sh session.sh singularity_magisk.sh guard.sh asuid submount fixdir rb_daemon rb_su
-chmod 644 librootbeer_su.so singularity-Magisk.apk
+chmod 644 librootbeer_su.so HorizonX-Magisk.apk
 rm -f cranberry_exploit.log cranberry_kaslr.log test_payload_result session.log rootbeer_payload_result rootbeer_result rootbeer_daemon.log rootbeer_guard.log
 : > session.log
 : > rootbeer_payload_result
@@ -771,12 +772,12 @@ pidof magiskd
 echo ===MAGISK_VER===
 /debug_ramdisk/magisk64 -c 2>/dev/null
 echo ===PM_PATH===
-P=$(pm path com.singularity.magisk | sed -n s/^package://p | head -n 1)
+P=$(pm path com.horizonx.magisk | sed -n s/^package://p | head -n 1)
 echo MGR_PATH=$P
 echo ===DUMP===
-dumpsys package com.singularity.magisk
+dumpsys package com.horizonx.magisk
 echo ===PKG_UID===
-pm list packages -U com.singularity.magisk
+pm list packages -U com.horizonx.magisk
 echo ===MGR_SHA===
 sha256sum $P
 '@
@@ -788,7 +789,7 @@ sha256sum $P
     $magiskd = Get-MarkerSection $rootOut 'MAGISKD'
     if (-not $magiskd) { throw 'su answered as uid 0 but magiskd is not running.' }
     $magiskVer = Get-MarkerSection $rootOut 'MAGISK_VER'
-    if ($magiskVer -notmatch '1db2ceaf') { throw "Magisk version is not the expected Singularity build: '$magiskVer'" }
+    if ($magiskVer -notmatch '1db2ceaf') { throw "Magisk version is not the expected HorizonX Magisk build: '$magiskVer'" }
 
     $mgrPath = Get-MarkerSection $rootOut 'PM_PATH'
     if ($mgrPath -match '^MGR_PATH=(.+)$') { $mgrPath = $Matches[1].Trim() } else { $mgrPath = '' }
@@ -800,7 +801,7 @@ sha256sum $P
     if ($mgrDump -match 'versionCode=(\d+)') { $mgrVcode = [int]$Matches[1] }
     if ($mgrDump -match 'versionName=([^\s]+)') { $mgrVname = $Matches[1] }
     if ($mgrVcode -lt 30700 -or $mgrVname -ne '1db2ceaf') {
-        throw "The Magisk manager is not the full Singularity build (versionCode=$mgrVcode versionName=$mgrVname)."
+        throw "The Magisk manager is not the full HorizonX Magisk build (versionCode=$mgrVcode versionName=$mgrVname)."
     }
 
     $pkgUidText = Get-MarkerSection $rootOut 'PKG_UID'
@@ -813,7 +814,7 @@ sha256sum $P
     }
     $mgrHash = $Matches[1].ToLowerInvariant()
     if ($mgrHash -ne $ApkSha256) {
-        throw "The installed manager APK is not the full 6 MB Singularity APK (sha256=$mgrHash, expected $ApkSha256; a stub is 82 KB)."
+        throw "The installed manager APK is not the full 6 MB HorizonX Magisk APK (sha256=$mgrHash, expected $ApkSha256; a stub is 82 KB)."
     }
 
     $appSu = ShSoft "timeout 20 su -c '/data/local/tmp/asuid $appUid /system/bin/su -c `"id -u`"' 2>/dev/null"
@@ -823,7 +824,7 @@ sha256sum $P
 
     $resultText = Get-Between $stateOut '===RESULT_BEGIN===' '===RESULT_END==='
     foreach ($needle in @('ROOTBEER_RESULT=1', 'payload_rc=0', 'enforce=0', 'root_backend=magisk',
-                          'manager=com.singularity.magisk', 'enforce_final=0')) {
+                          'manager=com.horizonx.magisk', 'enforce_final=0')) {
         if ($resultText -notmatch ('(?m)^' + [regex]::Escape($needle) + '$')) {
             throw "rootbeer_result is missing '$needle':`n$resultText"
         }
@@ -842,7 +843,7 @@ sha256sum $P
             throw "session.log is missing '$needle'. Tail:`n" + (($sessionLog -split "`n" | Select-Object -Last 25) -join "`n")
         }
     }
-    if ($sessionLog -match 'WARNING: Magisk manager package com\.singularity\.magisk not found') {
+    if ($sessionLog -match 'WARNING: Magisk manager package com\.horizonx\.magisk not found') {
         throw 'session.log still reports the Magisk manager package missing.'
     }
 
@@ -854,7 +855,7 @@ sha256sum $P
     Write-Host "  manager=$mgrPath"
     Write-Host "  manager versionCode=$mgrVcode versionName=$mgrVname uid=$appUid sha256=$mgrHash"
     Write-Host "  app-UID su ($appUid): $($appSu.Trim())"
-    Write-Host '  rootbeer_result: payload_rc=0 root_backend=magisk manager=com.singularity.magisk enforce_final=0'
+    Write-Host '  rootbeer_result: payload_rc=0 root_backend=magisk manager=com.horizonx.magisk enforce_final=0'
     Write-Host '  session.log: SESSION_DONE app_uid_su=0 app_uid_su_rc=0 FINAL_ENFORCE=Permissive raw=0'
     Complete-Phase 'verify'
 
@@ -879,7 +880,7 @@ sha256sum $P
     Write-Host ("  timing: " + ($parts -join ', '))
 
     Write-Host ''
-    Write-Host 'SUCCESS: real uid=0, Magisk su, app-UID su and the full Singularity Magisk manager are active; SELinux remains Permissive. No partition was written.' -ForegroundColor Green
+    Write-Host 'SUCCESS: real uid=0, Magisk su, app-UID su and the full HorizonX Magisk manager (com.horizonx.magisk) are active; SELinux remains Permissive. No partition was written.' -ForegroundColor Green
     exit 0
 } catch {
     Write-Host ''

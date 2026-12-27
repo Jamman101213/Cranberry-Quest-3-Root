@@ -59,10 +59,18 @@ The release preserves the original workflow contract:
   workflow. Those marker strings live only inside encrypted vault blobs in the
   compiled executable, not as plaintext in source, standalone constants, or
   printable `.rodata` strings.
-- Staged files and the installed manager APK retain the original behavior and
-  hashes. `filterprobe2` and `singularity-Magisk.apk` are pinned by SHA-256 in
+- Staged files and the installed manager APK are checked by hash.
+  `filterprobe2` and the bundled `HorizonX-Magisk.apk` are pinned by SHA-256 in
   both the host script and the verifier; the host also compares remote
-  `sha256sum` output for all 13 staged files.
+  `sha256sum` output for all 13 staged files. The manager is rebranded as
+  `HorizonX Magisk` with package `com.horizonx.magisk`; existing Magisk manager
+  packages (official, forks, old Singularity builds, and the target package
+  itself) are force-uninstalled before the bundled APK is always installed.
+  `com.jamman.devicesafety` is explicitly excluded and is never uninstalled.
+- The Superuser screen has a `REFRESH` button at the top of the app list to
+  reload installed apps without restarting the manager. The manager also retries
+  root-shell setup when the initial probe times out or is denied, instead of
+  latching an empty list until the app is restarted.
 - The helper binary `filterprobe2` is staged on device under the neutral name
   `wq7x_kprobe`; the exploit is built as `wq7x_run`. The host logs the existing
   probe process name and stage markers expected by the workflow.
@@ -149,7 +157,7 @@ is embedded in the source.
 
 - Tree and payload: required payload assets present, authored text clean,
   payload files free of full identifier/number/marker bytes, pinned SHA-256
-  values for `filterprobe2` and `singularity-Magisk.apk`, and host script path
+  values for `filterprobe2` and `HorizonX-Magisk.apk`, and host script path
   and naming anchors.
 - ELF: AArch64 ELF64 little-endian executable, static with no interpreter or
   dynamic segment, RELRO and non-executable stack, no symbol table, no debug
