@@ -166,7 +166,10 @@ Run from a normal PowerShell prompt:
 ```
 
 `-Serial` defaults to `$env:ANDROID_SERIAL`, then to the single online ADB
-device. `-PayloadDir` defaults to `Release/payload`; `-ExploitPath` defaults to
+device. `adb.exe` is resolved from `ANDROID_HOME` / `ANDROID_SDK_ROOT`
+(including the default `%LOCALAPPDATA%\Android\Sdk` location) and then from
+`PATH`; no user-specific or fixed drive path is embedded. `-PayloadDir`
+defaults to `Release/payload`; `-ExploitPath` defaults to
 `Release/out/wq7x_run`. The host script batches device interactions: initial
 checks, one `adb push --sync` for the 12 payload assets plus the exploit, one
 probe call with kernel-log tail, one exploit launch/wait/log call, one root

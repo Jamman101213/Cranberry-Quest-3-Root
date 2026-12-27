@@ -1,7 +1,7 @@
 {
   "tree": {
     "text_files_scanned": 18,
-    "text_bytes_scanned": 397496,
+    "text_bytes_scanned": 398097,
     "text_hits": [],
     "payload_files_scanned": 12,
     "payload_hits": [],
@@ -374,7 +374,7 @@
     {
       "name": "host_script_present",
       "ok": true,
-      "detail": "C:\\Users\\James\\Documents\\GitHub\\Cranberry-Quest-3-Root\\Release\\host\\cranberry_oneclick.ps1"
+      "detail": "host/cranberry_oneclick.ps1"
     },
     {
       "name": "host_script_uses_release_paths_and_names",

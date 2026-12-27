@@ -45,7 +45,9 @@ try {
     # The host test build links with the MSVC linker and needs the Windows SDK
     # import libraries in LIB when the shell was not started by a VS prompt.
     $libDirs = @()
-    $kitsLib = 'C:\Program Files (x86)\Windows Kits\10\Lib'
+    $programFilesX86 = [Environment]::GetFolderPath('ProgramFilesX86')
+    if (-not $programFilesX86) { $programFilesX86 = [Environment]::GetFolderPath('ProgramFiles') }
+    $kitsLib = Join-Path $programFilesX86 'Windows Kits\10\Lib'
     if (Test-Path -LiteralPath $kitsLib) {
         $latest = Get-ChildItem -LiteralPath $kitsLib -Directory |
             Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'um\x64') } |
@@ -56,7 +58,7 @@ try {
             $libDirs += (Join-Path $latest.FullName 'ucrt\x64')
         }
     }
-    $debugLib = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\lib\x64'
+    $debugLib = Join-Path $programFilesX86 'Windows Kits\10\Debuggers\lib\x64'
     if (Test-Path -LiteralPath $debugLib) { $libDirs += $debugLib }
     if ($env:LIB) { $libDirs += $env:LIB }
     if ($libDirs.Count -gt 0) { $env:LIB = ($libDirs -join ';') }

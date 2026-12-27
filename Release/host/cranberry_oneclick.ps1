@@ -84,16 +84,21 @@ function Write-Step([string]$Text) {
 }
 
 function Find-Adb {
-    $candidates = @(
-        'C:\Android\adb.exe',
-        (Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe')
-    )
-    foreach ($candidate in $candidates) {
-        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    $sdkRoots = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT)
+    if ($env:LOCALAPPDATA) {
+        $sdkRoots += (Join-Path $env:LOCALAPPDATA 'Android\Sdk')
+    }
+    foreach ($sdkRoot in $sdkRoots) {
+        if (-not $sdkRoot) { continue }
+        $candidate = Join-Path $sdkRoot 'platform-tools\adb.exe'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
     }
     $command = Get-Command adb.exe -ErrorAction SilentlyContinue
+    if (-not $command) {
+        $command = Get-Command adb -ErrorAction SilentlyContinue
+    }
     if ($command) { return $command.Source }
-    throw 'adb.exe was not found. Install Android platform-tools or set PATH.'
+    throw 'adb.exe was not found. Install Android platform-tools, add it to PATH, or set ANDROID_HOME/ANDROID_SDK_ROOT.'
 }
 
 $Adb = Find-Adb

@@ -426,7 +426,7 @@ def main() -> int:
     host_ok = host_path.exists()
     host_text = host_path.read_text(encoding="utf-8-sig") if host_ok else ""
     missing_host = [s for s in EXPECTED_HOST_SNIPPETS if s not in host_text]
-    check("host_script_present", host_ok, str(host_path))
+    check("host_script_present", host_ok, "host/cranberry_oneclick.ps1")
     check("host_script_uses_release_paths_and_names", not missing_host, missing_host)
 
     # --- compiled executable -------------------------------------------------
