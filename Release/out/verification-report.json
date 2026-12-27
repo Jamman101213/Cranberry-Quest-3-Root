@@ -1,0 +1,511 @@
+{
+  "tree": {
+    "text_files_scanned": 18,
+    "text_bytes_scanned": 397496,
+    "text_hits": [],
+    "payload_files_scanned": 12,
+    "payload_hits": [],
+    "missing_assets": []
+  },
+  "binary": {
+    "path": "out/wq7x_run",
+    "bytes": 647824,
+    "sha256": "b6ef76106d42844010ca9f7d84bfa31a838bc44d30d3e21fda0461cff80ed2b2"
+  },
+  "raw_scan": {
+    "advisory_prefix_ci": 0,
+    "advisory_number": 0,
+    "full_id_ci": 0,
+    "marker_bytes": 0,
+    "marker_hex_ascii": 0,
+    "marker_base_le": 0,
+    "marker_base_be": 0,
+    "kernel_high_dword": 0,
+    "sensitive_token_hits": {},
+    "producer_markers": {},
+    "path_probes": {
+      "Users\\": 0,
+      "Users/": 0,
+      ".cargo\\registry": 0,
+      "index.crates.io": 0,
+      "repo_dir": 0,
+      "home_name": 0
+    },
+    "remapped_dep_paths": [
+      "libs\\aes-0.8.4\\src\\soft\\fixslice64.rs",
+      "libs\\block-buffer-0.10.4\\src\\lib.rs",
+      "libs\\fips203-0.4.3\\src\\byte_fns.rs",
+      "libs\\fips203-0.4.3\\src\\ntt.rs",
+      "libs\\fips203-0.4.3\\src\\sampling.rs",
+      "libs\\fips204-0.4.6\\src\\conversion.rs",
+      "libs\\keccak-0.1.6\\src\\lib.rs"
+    ],
+    "relative_crate_paths": [
+      "src\\q7k.rs",
+      "src\\q7v.rs",
+      "src\\q7x.rs"
+    ]
+  },
+  "disassembly": {
+    "instructions": 120584,
+    "instructions_bytes": 482336,
+    "functions_from_eh_frame": 781,
+    "bad_ranges": [],
+    "bl": 5254,
+    "blr": 324,
+    "b": 4033,
+    "br": 54,
+    "ret": 1128,
+    "conditional_branches": 7139,
+    "cbz": 2481,
+    "cbnz": 778,
+    "tbz": 885,
+    "tbnz": 686,
+    "mrs": 138,
+    "brk": 78,
+    "adr": 1510,
+    "adrp": 1413,
+    "nop": 1510
+  },
+  "pointer_tables": [
+    {
+      "address": "0x2bad20",
+      "count": 3,
+      "entries": [
+        "0x22bd74",
+        "0x22bd74",
+        "0x22a004"
+      ]
+    },
+    {
+      "address": "0x2baeb0",
+      "count": 3,
+      "entries": [
+        "0x24b440",
+        "0x24b31c",
+        "0x24c234"
+      ]
+    },
+    {
+      "address": "0x2baee0",
+      "count": 27,
+      "entries": [
+        "0x23f0f4",
+        "0x23f2b8",
+        "0x23f534",
+        "0x23f0d8",
+        "0x23f3f8",
+        "0x23f8d0",
+        "0x23f624",
+        "0x23f1c8",
+        "0x23f780",
+        "0x23f358",
+        "0x23fa2c",
+        "0x23f488",
+        "0x23fac0",
+        "0x23f70c",
+        "0x23f268",
+        "0x23f9c8",
+        "0x23f5ac",
+        "0x23f3a8",
+        "0x23f970",
+        "0x23f170",
+        "0x23f448",
+        "0x23f698",
+        "0x23f218",
+        "0x23f7f4",
+        "0x23f4d8",
+        "0x23ee5c",
+        "0x23f308"
+      ]
+    },
+    {
+      "address": "0x2bb050",
+      "count": 9,
+      "entries": [
+        "0x2405ac",
+        "0x2404f8",
+        "0x249fdc",
+        "0x24ad38",
+        "0x24ad94",
+        "0x24aea0",
+        "0x240b3c",
+        "0x24a66c",
+        "0x240624"
+      ]
+    },
+    {
+      "address": "0x2bb0b0",
+      "count": 3,
+      "entries": [
+        "0x24c124",
+        "0x24afa8",
+        "0x24af9c"
+      ]
+    },
+    {
+      "address": "0x2bb438",
+      "count": 3,
+      "entries": [
+        "0x24fb80",
+        "0x24fdc8",
+        "0x24fe48"
+      ]
+    },
+    {
+      "address": "0x2bb540",
+      "count": 3,
+      "entries": [
+        "0x24ec50",
+        "0x24ec58",
+        "0x24ec50"
+      ]
+    },
+    {
+      "address": "0x2bbf08",
+      "count": 3,
+      "entries": [
+        "0x265334",
+        "0x265ed0",
+        "0x265fa8"
+      ]
+    },
+    {
+      "address": "0x2bc1b0",
+      "count": 3,
+      "entries": [
+        "0x286744",
+        "0x2867fc",
+        "0x28694c"
+      ]
+    },
+    {
+      "address": "0x2bc1f8",
+      "count": 4,
+      "entries": [
+        "0x292038",
+        "0x29211c",
+        "0x2921fc",
+        "0x286718"
+      ]
+    },
+    {
+      "address": "0x2bc228",
+      "count": 4,
+      "entries": [
+        "0x2927c8",
+        "0x292834",
+        "0x29297c",
+        "0x286718"
+      ]
+    },
+    {
+      "address": "0x2bc258",
+      "count": 3,
+      "entries": [
+        "0x287508",
+        "0x28756c",
+        "0x2876b0"
+      ]
+    },
+    {
+      "address": "0x2bc2d0",
+      "count": 3,
+      "entries": [
+        "0x284a58",
+        "0x284b70",
+        "0x24af9c"
+      ]
+    },
+    {
+      "address": "0x2bc3d8",
+      "count": 3,
+      "entries": [
+        "0x288438",
+        "0x2884bc",
+        "0x2885e0"
+      ]
+    },
+    {
+      "address": "0x2bc468",
+      "count": 5,
+      "entries": [
+        "0x2885f4",
+        "0x288608",
+        "0x288648",
+        "0x288654",
+        "0x286118"
+      ]
+    },
+    {
+      "address": "0x2bc4a0",
+      "count": 4,
+      "entries": [
+        "0x28825c",
+        "0x288290",
+        "0x288374",
+        "0x28553c"
+      ]
+    },
+    {
+      "address": "0x2bca38",
+      "count": 7,
+      "entries": [
+        "0x286960",
+        "0x2869dc",
+        "0x286a64",
+        "0x28553c",
+        "0x286a6c",
+        "0x286b6c",
+        "0x26872c"
+      ]
+    },
+    {
+      "address": "0x2bcb68",
+      "count": 3,
+      "entries": [
+        "0x287824",
+        "0x287824",
+        "0x287824"
+      ]
+    },
+    {
+      "address": "0x2bcb98",
+      "count": 3,
+      "entries": [
+        "0x287830",
+        "0x287830",
+        "0x287830"
+      ]
+    },
+    {
+      "address": "0x2bcdc0",
+      "count": 5,
+      "entries": [
+        "0x28553c",
+        "0x285518",
+        "0x28552c",
+        "0x28553c",
+        "0x285548"
+      ]
+    },
+    {
+      "address": "0x2bcfe8",
+      "count": 15,
+      "entries": [
+        "0x285548",
+        "0x285548",
+        "0x294b00",
+        "0x294f10",
+        "0x294b48",
+        "0x2947d8",
+        "0x2947f0",
+        "0x294830",
+        "0x29e1c8",
+        "0x294870",
+        "0x2948c0",
+        "0x2947e8",
+        "0x294a50",
+        "0x29c708",
+        "0x294bd0"
+      ]
+    }
+  ],
+  "dispatch_evidence": {
+    "vm_handler_table": [
+      {
+        "table": "0x2baee0",
+        "xref": "0x23ec18",
+        "table_load": "0x23ec20",
+        "table_load_asm": "ldr x8, [x9, x8, lsl #3]",
+        "dispatch": "0x23ec24",
+        "dispatch_asm": "blr x8",
+        "jump_table_branches": [
+          {
+            "address": "0x23eca0",
+            "asm": "br x10",
+            "preceding": [
+              "ldrsw x8, [x26, x9, lsl #2]",
+              "add x10, x10, x8",
+              "mov w8, #0xc"
+            ]
+          }
+        ]
+      }
+    ],
+    "state_machine_table": [
+      {
+        "table": "0x2bb050",
+        "xref": "0x22aa64",
+        "table_load": "0x22aaf0",
+        "table_load_asm": "ldr x8, [x28, x8, lsl #3]",
+        "dispatch": "0x22aafc",
+        "dispatch_asm": "blr x8",
+        "jump_table_branches": []
+      }
+    ]
+  },
+  "checks": [
+    {
+      "name": "required_payload_assets_present",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "authored_text_clean",
+      "ok": true,
+      "detail": "0 hit(s) across 18 text files"
+    },
+    {
+      "name": "payload_assets_clean_of_full_identifiers",
+      "ok": true,
+      "detail": "0 hit(s) across 12 payload files"
+    },
+    {
+      "name": "payload_hash_filterprobe2",
+      "ok": true,
+      "detail": "343771e9a7429ce899b42a13d004155a143fc460fdcccaeffcfca0a144013b82"
+    },
+    {
+      "name": "payload_hash_singularity-Magisk.apk",
+      "ok": true,
+      "detail": "bbf0a5ffa7f170f0a5304facab5b3968add50101e2aff09ecc0e6c9f61580e03"
+    },
+    {
+      "name": "host_script_present",
+      "ok": true,
+      "detail": "C:\\Users\\James\\Documents\\GitHub\\Cranberry-Quest-3-Root\\Release\\host\\cranberry_oneclick.ps1"
+    },
+    {
+      "name": "host_script_uses_release_paths_and_names",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "elf_aarch64_executable",
+      "ok": true,
+      "detail": "ELFCLASS64 ELFDATA2LSB ET_EXEC EM_AARCH64"
+    },
+    {
+      "name": "elf_static_no_interpreter",
+      "ok": true,
+      "detail": "['PT_PHDR', 'PT_LOAD', 'PT_LOAD', 'PT_LOAD', 'PT_LOAD', 'PT_TLS', 'PT_GNU_RELRO', 'PT_GNU_EH_FRAME', 'PT_GNU_STACK']"
+    },
+    {
+      "name": "elf_gcc_hardening_segments",
+      "ok": true,
+      "detail": "[{'type': 'PT_GNU_RELRO', 'flags': 4, 'offset': 634040, 'filesz': 9408, 'vaddr': 2862264}, {'type': 'PT_GNU_STACK', 'flags': 6, 'offset': 0, 'filesz': 0, 'vaddr': 0}]"
+    },
+    {
+      "name": "elf_no_symbol_or_debug_sections",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "elf_no_comment_producer_string",
+      "ok": true,
+      "detail": "{}"
+    },
+    {
+      "name": "elf_entry_inside_text",
+      "ok": true,
+      "detail": "0x229aa0"
+    },
+    {
+      "name": "text_and_rodata_sections_present",
+      "ok": true,
+      "detail": "['.text', '.rodata', '.eh_frame', '.eh_frame_hdr']"
+    },
+    {
+      "name": "elf_no_machine_code_traps_for_analysis",
+      "ok": true,
+      "detail": "no anti-disassembly instructions injected deliberately"
+    },
+    {
+      "name": "no_advisory_prefix_in_binary",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "no_advisory_number_in_binary",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "no_full_identifier_in_binary",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "no_marker_bytes_or_hex_in_binary",
+      "ok": true,
+      "detail": "bytes=0 hex=0"
+    },
+    {
+      "name": "no_neutral_marker_base_in_binary",
+      "ok": true,
+      "detail": "le=0 be=0"
+    },
+    {
+      "name": "no_kernel_high_constants_in_binary",
+      "ok": true,
+      "detail": "{'kernel_dword': 0, 'tokens': {}}"
+    },
+    {
+      "name": "no_build_home_or_repo_paths_in_binary",
+      "ok": true,
+      "detail": "{'Users\\\\': 0, 'Users/': 0, '.cargo\\\\registry': 0, 'index.crates.io': 0, 'repo_dir': 0, 'home_name': 0}"
+    },
+    {
+      "name": "eh_frame_function_ranges_decode_cleanly",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "disassembly_volume_sane",
+      "ok": true,
+      "detail": "{'functions_from_eh_frame': 781, 'instructions': 120584}"
+    },
+    {
+      "name": "vm_handler_table_27_entries",
+      "ok": true,
+      "detail": "['0x2baee0']"
+    },
+    {
+      "name": "state_handler_table_9_entries",
+      "ok": true,
+      "detail": "['0x2bb050']"
+    },
+    {
+      "name": "vm_table_dispatch_evidence_found",
+      "ok": true,
+      "detail": "[{'xref': '0x23ec18', 'table_load': '0x23ec20', 'dispatch': '0x23ec24'}]"
+    },
+    {
+      "name": "state_table_dispatch_evidence_found",
+      "ok": true,
+      "detail": "[{'xref': '0x22aa64', 'table_load': '0x22aaf0', 'dispatch': '0x22aafc'}]"
+    },
+    {
+      "name": "vm_decoder_has_jump_table_branch",
+      "ok": true,
+      "detail": "['0x23eca0']"
+    },
+    {
+      "name": "indirect_control_flow_present",
+      "ok": true,
+      "detail": "{'blr': 324, 'br': 54, 'conditional_branches': 7139}"
+    },
+    {
+      "name": "counter_timer_and_trap_instructions_present",
+      "ok": true,
+      "detail": "{'mrs': 138, 'brk': 78}"
+    }
+  ],
+  "summary": {
+    "total": 31,
+    "passed": 31,
+    "failed": 0,
+    "status": "pass"
+  }
+}
