@@ -94,9 +94,15 @@ wait_magiskd() {
 # magiskd is reachable; fall back to direct execution otherwise. All callers
 # below pass only fixed, space-free arguments (flags, package name, APK path).
 DOMAIN_SU="$MAGISKTMP/su"
+DOMAIN_SU_OK=no
 domain_su_ok() {
+  [ "$DOMAIN_SU_OK" = yes ] && return 0
   [ -x "$DOMAIN_SU" ] || return 1
-  timeout -k 2 8 "$DOMAIN_SU" -c 'id -u' 2>/dev/null | grep -qx 0
+  if timeout -k 2 8 "$DOMAIN_SU" -c 'id -u' 2>/dev/null | grep -qx 0; then
+    DOMAIN_SU_OK=yes
+    return 0
+  fi
+  return 1
 }
 pm_run() {
   if domain_su_ok; then
@@ -691,8 +697,12 @@ fi
 
 log "service ..."
 "$MAGISK" --service 2>/dev/null || log "WARNING: --service returned nonzero"
-# live_setup.sh:176 -- let zygote come up before boot-complete resets its props.
-sleep 2
+# live_setup.sh:176 -- let a restarted framework's zygote come up before
+# boot-complete resets its props. The default runtime flow leaves the running
+# zygote alone (SL_RESTART_ZYGOTE=0), so no wait is needed.
+if [ "$RESTART_ZYGOTE" = 1 ]; then
+  sleep 2
+fi
 log "boot-complete ..."
 "$MAGISK" --boot-complete 2>/dev/null || log "WARNING: --boot-complete returned nonzero"
 

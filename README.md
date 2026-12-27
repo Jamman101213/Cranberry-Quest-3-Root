@@ -45,7 +45,94 @@ The script also refuses to run if an exploit is already recorded for the
 current boot ID, if another probe/exploit process is running, or if SELinux is
 not `Enforcing` before the run.
 
+If the headset is already rooted on the current boot, `ROOT.bat` finds that in
+its first batched check and exits immediately with
+`Root is already active on this boot. Nothing to do.` (about 1 s in testing).
+
+## Speed optimizations
+
+The host flow batches ADB work so a fresh-boot root takes roughly 10-12 s
+instead of ~20 s, without relaxing any verification:
+
+- **One precheck shell call.** Boot ID, device model, kernel, build, `id`,
+  `getenforce`/raw enforce, `timeout 10 su -c id`, the previous exploit log's
+  boot ID and the `ps` check are read in one `adb shell` round trip. A single
+  connected Quest 3 is selected without an extra `get-state` call or
+  per-device enumeration.
+- **One batched staging push.** All 13 assets are pushed with one multi-source
+  `adb push --sync` (with per-file fallback), renamed in place
+  (`cve98276_udpwrite.exe` -> `cve98276_udpwrite`, `filterprobe2` ->
+  `cve98276_filterprobe2`), made executable, and every staged file's SHA-256
+  is checked against the host hashes. Unchanged files are skipped on later
+  runs. The push summary uses the aggregate line, not the per-file `--sync`
+  lines.
+- **One merged probe call.** The single `cve98276_filterprobe2` run, its exit
+  code and `logcat -b kernel -d -t 512` are fetched together. The host still
+  requires the newest `Comm: cve98276_filter` `process_preds+0x6c8` WARN to be
+  timestamped at or after the probe start recorded on the device.
+- **One merged exploit call.** The exploit is launched with `setsid` in the
+  background; the same shell call waits on-device for `CRANBERRY_PAYLOAD_DONE`
+  or `EXPLOIT_RC` (900 s timeout) and prints the full exploit log. A 2 s quiet
+  window (`sleep 2`) runs before the poll loop to preserve the original host
+  polling delay; polling during the first seconds can perturb the
+  timing-sensitive stage-1 race.
+- **Batched verification.** One non-`su` shell batch returns boot ID, SELinux
+  state, mirror files, `rootbeer_result`, `rootbeer_payload_result` and
+  `session.log`; one `su -c` batch returns `id`, `magiskd`,
+  `magisk --version`, manager path/`dumpsys` details and UID; a separate
+  app-UID `asuid ... su -c 'id -u'` call proves app-UID root. The seven logs
+  are copied back in one multi-file `adb pull`.
+- **Payload micro-optimizations.** `singularity_magisk.sh` caches a successful
+  `su -c id -u` probe (`DOMAIN_SU_OK`) so later `pm`/`dumpsys` calls skip the
+  Magisk-domain round trip, and keeps the 2 s pre-`boot-complete` wait only
+  when `SL_RESTART_ZYGOTE=1` restarts zygote (the default runtime flow leaves
+  the running zygote alone).
+- **Phase timing.** The script prints
+  `timing: precheck Xs, staging Xs, probe Xs, payload Xs, verify Xs, logs Xs, total Xs`
+  with the final proof.
+
+ADB round trips per run dropped from roughly 40 to about 11.
+
 ## Verified results
+
+Latest runs are listed first.
+
+### Latest optimized fresh-boot run via `ROOT.bat` (11.2 s, fresh manager install)
+
+On boot `064beb94-d59a-4222-8be2-4ca127425c37` (stock: `Enforcing`, raw `1`,
+no `su`, no `magiskd`, no `/debug_ramdisk`, manager uninstalled), running
+`ROOT.bat` completed end to end in 11.2 s internal / 11.6 s wall, including a
+fresh Singularity Magisk manager install:
+
+| Item | Result |
+| --- | --- |
+| Staging | `push --sync: 2 pushed, 11 skipped (already current)`; all 13 hashes match |
+| Fresh WARN / slide | `12-26 18:02:09`, blocks `3`, `x28=0xffffffd37e6e1d38`, slide `0x1374800000` |
+| Stage 1 | hit at attempt 326, slot 2, `t=130`, `elapsed_ms=620` |
+| Stage 1 leak | `task=0xffffff88ac740000`, `fake_sk=0xffffff8006580980`, `block_va=0xffffff8006580000`, `fake_cred=0xffffff8006587d60` |
+| Stage 2 | prep hit at attempt 333 (slot 13, `cb70=1`); final armed at 333 for `next_t=138` |
+| Payload | `SESSION_RC=0`, `CRANBERRY_PAYLOAD_DONE rc=0`, `EXPLOIT_RC=0` |
+| Manager install | `sl_magisk_pm=ok`; `[sl-magisk] manager not installed (com.singularity.magisk); installing` then `installed manager com.singularity.magisk` |
+| Manager | `com.singularity.magisk`, versionCode `30700`, versionName `1db2ceaf`, uid `10177`, APK SHA-256 `bbf0a5ff...` |
+| Root / Magisk | `magiskd=6481`, `su -c id` -> `uid=0(root) ... context=u:r:magisk:s0` |
+| `/system/bin` mirror | `MOUNTED /system/bin entries=405`, `app_uid_su=0`, `app_uid_su_rc=0` |
+| App-UID `su` | `/data/local/tmp/asuid 10177 ... su -c "id -u"` -> `0` |
+| SELinux | `Permissive`, raw `0` during and after (`FINAL_ENFORCE=Permissive raw=0`) |
+| Timing | `precheck 0.5s, staging 1.4s, probe 0.3s, payload 7.2s, verify 0.8s, logs 0.2s, total 11.2s` |
+
+A second `ROOT.bat` invocation on the same boot printed
+`Root is already active on this boot. Nothing to do.` and exited 0 in 1.28 s.
+
+### Optimized fresh-boot run (9.9 s, manager up to date)
+
+On boot `e8309641-3f77-4c6b-928c-110a1d3286d5` the batched flow completed in
+9.9 s internal with the full manager already installed:
+`x28=0xffffffe1268e1d38`, slide `0x211ca00000`; stage-1 hit at attempt 480
+(slot 17, `elapsed_ms=1219`); stage-2 prep hit at attempt 505 (slot 7) and
+final armed for `next_t=113`; `sl_magisk_pm=up_to_date vcode=30700 vname=1db2ceaf`;
+`magiskd=6568`; `SESSION_RC=0`, `CRANBERRY_PAYLOAD_DONE rc=0`,
+`EXPLOIT_RC=0`; app-UID `su` returned `0`; SELinux ended `Permissive` raw `0`.
+Timing: `precheck 0.7s, staging 1.1s, probe 0.5s, payload 5.5s, verify 0.9s, logs 0.4s, total 9.9s`.
 
 ### Fresh-boot one-click run (manager installed fresh)
 
@@ -131,6 +218,13 @@ This run also verified staging cleanup after a rooted boot (root-owned files in
 `/data/local/tmp` are removed before new logs are created) and the updated
 payload log line showing that the `/system/bin` mirror is injected by
 `session.sh` immediately after the Magisk payload returns.
+
+### Third fresh-boot run (pre-optimization, manager up to date)
+
+Boot `85688eb6-01e3-44db-9b6b-d68e355c2a0a` (slide `0x2972800000`, stage-1
+hit at attempt 34, stage-2 prep at attempt 160) also completed with
+`sl_magisk_pm=up_to_date vcode=30700 vname=1db2ceaf`, `magiskd=6607`,
+`SESSION_RC=0`, `CRANBERRY_PAYLOAD_DONE rc=0` and `enforce_final=0`.
 
 ### Earlier development proof
 
@@ -336,6 +430,19 @@ max_attempts D_ns stagger_ns Tclose_ns calls lead1_ns lead2_ns extra_ns slabs fi
   `/system_ext`, `/vendor`, `/product`, `/odm` and companion partitions are
   mounted read-only and refuses to run otherwise. The one-click only pushes
   files to `/data/local/tmp` and runs the runtime payload.
+- **Exploit run-to-run variance.** On fresh boots the stage-1 race has landed
+  at attempts 17, 33, 34, 145, 326 and 480. During development three
+  consecutive fresh boots (`a69f6784-e4a5-46a9-a173-e6a6bf9dd002`,
+  `b03888ed-7abe-48a8-a7a7-3abf379729a9`,
+  `d4963aae-5be3-4177-885c-6878886fd201`) missed stage 1 on all 8 rounds /
+  1576 attempts. The exploit still printed `ROUND_DONE round=7 ...` and
+  `RECLAIM done ...` and exited `EXPLOIT_RC=0`; `STAGE1_HIT` is printed only
+  when the race lands, so `EXPLOIT_RC=0` is not a success signal. The host
+  requires the stage markers and `CRANBERRY_PAYLOAD_DONE`, so it fails safely
+  with `FAILED: The exploit/payload did not finish or exited without its done
+  marker.`, treats the boot as consumed and refuses to retry without a reboot.
+  The 2 s quiet window before the on-device poll is kept to avoid perturbing
+  the stage-1 race.
 - **Calibration scope.** The host script refuses other devices, builds or
   kernels; the static addresses are specific to kernel
   `5.10.252-ge3ce31dc3774`.
