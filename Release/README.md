@@ -109,8 +109,8 @@ Current build output:
 
 ```text
 out/wq7x_run
-  size:    647,824 bytes
-  sha256:  b6ef76106d42844010ca9f7d84bfa31a838bc44d30d3e21fda0461cff80ed2b2
+  size:    648,224 bytes
+  sha256:  ed7e56f8928691ae8f89f9a7a037bc4071b51725e641394f66070bb1c59ceeec
   format:  ELF64 little-endian AArch64 ET_EXEC, static, stripped
 ```
 
@@ -152,7 +152,7 @@ is embedded in the source.
   zero marker bytes or marker hex; zero neutral marker base; zero sensitive
   static tokens; zero kernel-high constant dword pattern; zero build-home,
   registry, repository-name, or user-name path probes.
-- Disassembly and dispatch: 781 `.eh_frame` functions and 120,584 decoded
+- Disassembly and dispatch: 781 `.eh_frame` functions and 120,688 decoded
   instructions with no undecodable ranges; 27-entry VM handler table and
   9-entry state table; table dispatch evidence for both; a jump-table branch in
   the VM decoder; indirect flow counts; counter/trap instruction presence.
@@ -610,27 +610,58 @@ ciphertexts are inside the binary, and an analyst who patches the verifier or
 the branch after it can bypass the checks. The measures raise cost and make
 naive patching fail closed; they do not make the executable tamper-proof.
 
+### 10. Attempt synchronization and worker scheduling
+
+The race driver runs one main thread pinned to CPU 0 and five workers pinned
+one per CPU on CPUs 1 through 5. Each attempt assigns a fresh phase-1
+generation (`c6aha8`), and each phase-2 arming assigns a fresh phase-2
+generation (`b401f5`). Workers publish completion through generation-tagged
+atomics: per-worker `dso5v3[cpu]` for phase 1 and `spo67j` for the phase-2
+send. Each publication stores the exact generation that was served with release
+ordering, and the main thread accepts a completion only when the stored
+generation equals the generation it is waiting for. Bitmasks or flags left by
+an earlier attempt cannot satisfy a later wait, and the timeout diagnostic mask
+counts only completions that match the current generation.
+
+Worker wait loops also re-check their generation and break when it changes, so
+a worker that was descheduled during an attempt skips the stale target and
+picks up the latest one instead of firing an old syscall first. The main thread
+still bounds each phase-1 wait to 1 ms and each phase-2 wait to 10 ms; a phase-1
+timeout closes that attempt socket before the next attempt, and a timeout never
+promotes a missing worker to done.
+
+Because the race is timing-sensitive, the main thread and all five workers
+request the lowest nice value allowed by `RLIMIT_NICE` (syscall 140,
+`PRIO_PROCESS`, `-20`) after pinning themselves. In a device scheduling probe
+using the same call from the same shell context, getpriority reported 40
+(nice -20), and under six pinned CPU hogs negative nice reduced missed
+deadlines from 1548/2000 to 95/2000. This is scheduling cooperation, not a hard
+real-time guarantee: `RLIMIT_NICE` can deny the request, and heavy load can
+still cause a missed deadline. Generation tagging ensures such a miss is
+reported as a timeout and discarded instead of being mistaken for a fresh
+completion.
+
 ## Disassembly Audit and Remaining Recoverability
 
 The compiled binary was disassembled with Capstone and inspected with
 `pyelftools`; the verifier records the full numbers in
 `out/verification-report.json`. Current observations:
 
-- **ELF:** 647,824 bytes, ELF64 LSB AArch64 `ET_EXEC`, static, 9 program
+- **ELF:** 648,224 bytes, ELF64 LSB AArch64 `ET_EXEC`, static, 9 program
   headers, 18 sections, `PT_GNU_RELRO` present, `PT_GNU_STACK` non-executable.
   No `.symtab`, `.dynsym`, `.debug_*`, or `.comment`.
-- **Code volume:** 781 function ranges from `.eh_frame`; 120,584 decoded
-  instructions (482,336 bytes of `.text`); zero undecodable ranges.
-- **Control flow:** `bl=5254`, `blr=324`, `b=4033`, `br=54`, `ret=1128`,
-  conditional branches `7139` (`cbz=2481`, `cbnz=778`, `tbz=885`, `tbnz=686`),
-  `mrs=138`, `brk=78`, `adr=1510`, `adrp=1413`, `nop=1510`.
-- **VM handler table:** 27 consecutive code pointers at `0x2baee0`; referenced
-  from `0x23ec18` (`adr x9, 0x2baee0`), loaded at `0x23ec20`
-  (`ldr x8, [x9, x8, lsl #3]`), dispatched at `0x23ec24` (`blr x8`). A
-  secondary jump-table branch exists at `0x23eca0` (`br x10`).
-- **State machine table:** 9 code pointers at `0x2bb050`; referenced from
-  `0x22aa64`, loaded at `0x22aaf0` (`ldr x8, [x28, x8, lsl #3]`), dispatched at
-  `0x22aafc` (`blr x8`).
+- **Code volume:** 781 function ranges from `.eh_frame`; 120,688 decoded
+  instructions (482,752 bytes of `.text`); zero undecodable ranges.
+- **Control flow:** `bl=5249`, `blr=324`, `b=4036`, `br=54`, `ret=1127`,
+  conditional branches `7151` (`cbz=2477`, `cbnz=782`, `tbz=888`, `tbnz=689`),
+  `mrs=139`, `brk=78`, `adr=1510`, `adrp=1419`, `nop=1510`.
+- **VM handler table:** 27 consecutive code pointers at `0x2bb070`; referenced
+  from `0x23eca8` (`adr x9, 0x2bb070`), loaded at `0x23ecb0`
+  (`ldr x8, [x9, x8, lsl #3]`), dispatched at `0x23ecb4` (`blr x8`). A
+  secondary jump-table branch exists at `0x23ed30` (`br x10`).
+- **State machine table:** 9 code pointers at `0x2bb1e0`; referenced from
+  `0x22aa7c`, loaded at `0x22ab20` (`ldr x8, [x28, x8, lsl #3]`), dispatched at
+  `0x22ab2c` (`blr x8`).
 - **Raw scans:** zero hits for advisory prefix, numeric component, full
   identifier, marker bytes, marker hex, neutral marker base, sensitive static
   tokens, kernel-high constant dword pattern, or build/user path probes.

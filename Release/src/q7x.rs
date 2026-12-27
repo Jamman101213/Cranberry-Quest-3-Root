@@ -582,6 +582,8 @@ mod m4k9b {
         if h3bs6n < 0 {
             crate::q7k::f14(crate::s!(K2VNZKKM), &[&ylt0mr, &fsos1s()]);
         }
+        // Raise this thread's nice priority as far as RLIMIT_NICE allows.
+        let _ = unsafe { x2y7s8(140, 0i64, 0i64, -20i64) };
     }
 
     fn pn24qi(a0vzpp: u16) -> R8P2M {
@@ -627,7 +629,7 @@ mod m4k9b {
         wvsjs4: [AtomicI64; 6],
         ad7liy: [AtomicI32; 6],
         ftgp3j: [AtomicI32; 6],
-        dso5v3: AtomicU32,
+        dso5v3: [AtomicU64; 6],
         ir3cir: AtomicI32,
         ylgfr6: AtomicI64,
         og66al: AtomicU16,
@@ -635,7 +637,7 @@ mod m4k9b {
         vhrrgd: AtomicI64,
         hrxs8e: AtomicI64,
         ops2it: AtomicI32,
-        spo67j: AtomicU32,
+        spo67j: AtomicU64,
         o8jra2: AtomicBool,
         ag4azq: [AtomicU32; 6],
         vvidvd: AtomicU32,
@@ -676,9 +678,17 @@ mod m4k9b {
             i0q1nu.ag4azq[ylt0mr].store(2, Ordering::Relaxed);
             let iefxkm = i0q1nu.sbvzjq[ylt0mr].load(Ordering::Relaxed);
             let w3mv0z = i0q1nu.x7ud3u.load(Ordering::Relaxed);
-            k9g78k(iefxkm);
-            i0q1nu.ag4azq[ylt0mr].store(3, Ordering::Relaxed);
+            while (s83ruy() as i64) < iefxkm {
+                if i0q1nu.c6aha8.load(Ordering::Acquire) != dffbtu {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
             let pz66qg = s83ruy() as i64;
+            if i0q1nu.c6aha8.load(Ordering::Acquire) != dffbtu {
+                continue;
+            }
+            i0q1nu.ag4azq[ylt0mr].store(3, Ordering::Relaxed);
             let (h3bs6n, uo92ta) = if ylt0mr == 1 {
                 let sbpmxd = pn24qi(gtoy32(0) as u16);
                 let h3bs6n = unsafe { x1b3n4(w3mv0z, &sbpmxd, mem::size_of::<R8P2M>() as u32) };
@@ -695,7 +705,7 @@ mod m4k9b {
             i0q1nu.wvsjs4[ylt0mr].store(r1f81k, Ordering::Relaxed);
             i0q1nu.ad7liy[ylt0mr].store(h3bs6n, Ordering::Relaxed);
             i0q1nu.ftgp3j[ylt0mr].store(uo92ta, Ordering::Relaxed);
-            i0q1nu.dso5v3.fetch_or(1u32 << ylt0mr, Ordering::Release);
+            i0q1nu.dso5v3[ylt0mr].store(dffbtu, Ordering::Release);
             i0q1nu.ag4azq[ylt0mr].store(4, Ordering::Relaxed);
         }
     }
@@ -740,10 +750,18 @@ mod m4k9b {
                 i0q1nu.ag4azq[5].store(2, Ordering::Relaxed);
                 let iefxkm = i0q1nu.sbvzjq[5].load(Ordering::Relaxed);
                 let w3mv0z = i0q1nu.x7ud3u.load(Ordering::Relaxed);
-                k9g78k(iefxkm);
+                while (s83ruy() as i64) < iefxkm {
+                    if i0q1nu.c6aha8.load(Ordering::Acquire) != dffbtu {
+                        break;
+                    }
+                    core::hint::spin_loop();
+                }
+                let pz66qg = s83ruy() as i64;
+                if i0q1nu.c6aha8.load(Ordering::Acquire) != dffbtu {
+                    continue;
+                }
                 i0q1nu.ag4azq[5].store(3, Ordering::Relaxed);
                 let mut uiwq89 = R8T4S { e1p2t1: -99, e1p2t2: -99 };
-                let pz66qg = s83ruy() as i64;
                 let h3bs6n = unsafe { x1i9t0(w3mv0z, C9H4N2, &mut uiwq89) };
                 let uo92ta = if h3bs6n < 0 { fsos1s() } else { 0 };
                 let r1f81k = s83ruy() as i64;
@@ -751,7 +769,7 @@ mod m4k9b {
                 i0q1nu.wvsjs4[5].store(r1f81k, Ordering::Relaxed);
                 i0q1nu.ad7liy[5].store(h3bs6n, Ordering::Relaxed);
                 i0q1nu.ftgp3j[5].store(uo92ta, Ordering::Relaxed);
-                i0q1nu.dso5v3.fetch_or(1u32 << 5, Ordering::Release);
+                i0q1nu.dso5v3[5].store(dffbtu, Ordering::Release);
                 i0q1nu.ag4azq[5].store(4, Ordering::Relaxed);
                 continue;
             }
@@ -767,9 +785,23 @@ mod m4k9b {
                     dme8fk[4..12].copy_from_slice(&abjt9v.to_be_bytes());
                 }
                 let sbpmxd = pn24qi(a0vzpp);
-                k9g78k(iefxkm);
-                i0q1nu.ag4azq[5].store(6, Ordering::Relaxed);
+                if (s83ruy() as i64) < iefxkm {
+                    while (s83ruy() as i64) < iefxkm {
+                        if i0q1nu.b401f5.load(Ordering::Acquire) != dfr87n
+                            || i0q1nu.c6aha8.load(Ordering::Acquire) != e16kp2
+                        {
+                            break;
+                        }
+                        core::hint::spin_loop();
+                    }
+                }
                 let pz66qg = s83ruy() as i64;
+                if i0q1nu.b401f5.load(Ordering::Acquire) != dfr87n
+                    || i0q1nu.c6aha8.load(Ordering::Acquire) != e16kp2
+                {
+                    continue;
+                }
+                i0q1nu.ag4azq[5].store(6, Ordering::Relaxed);
                 let h3bs6n = unsafe {
                     x2s3d4(
                         gfxrtl,
@@ -785,7 +817,7 @@ mod m4k9b {
                 i0q1nu.hrxs8e.store(r1f81k, Ordering::Relaxed);
                 i0q1nu.ops2it.store(h3bs6n as i32, Ordering::Relaxed);
                 o3o7k1(&i0q1nu);
-                i0q1nu.spo67j.fetch_or(1, Ordering::Release);
+                i0q1nu.spo67j.store(dfr87n, Ordering::Release);
                 i0q1nu.ag4azq[5].store(7, Ordering::Relaxed);
                 continue;
             }
@@ -793,9 +825,27 @@ mod m4k9b {
         }
     }
 
-    fn oafh3x(i0q1nu: &QTQCG, o928h1: i64) -> bool {
+    fn iq2v8r(i0q1nu: &QTQCG, dffbtu: u64) -> u32 {
+        let mut v = 0u32;
+        for ylt0mr in 1..=5 {
+            if i0q1nu.dso5v3[ylt0mr].load(Ordering::Acquire) == dffbtu {
+                v |= 1u32 << ylt0mr;
+            }
+        }
+        v
+    }
+
+    fn oafh3x(i0q1nu: &QTQCG, dffbtu: u64, o928h1: i64) -> bool {
+        let mut v = 0u32;
         loop {
-            let v = i0q1nu.dso5v3.load(Ordering::Acquire);
+            for ylt0mr in 1..=5 {
+                let qyrisi = 1u32 << ylt0mr;
+                if v & qyrisi == 0
+                    && i0q1nu.dso5v3[ylt0mr].load(Ordering::Acquire) == dffbtu
+                {
+                    v |= qyrisi;
+                }
+            }
             if v & 0x3e == 0x3e {
                 return true;
             }
@@ -806,10 +856,9 @@ mod m4k9b {
         }
     }
 
-    fn znvlgx(i0q1nu: &QTQCG, o928h1: i64) -> bool {
+    fn znvlgx(i0q1nu: &QTQCG, dfr87n: u64, o928h1: i64) -> bool {
         loop {
-            let v = i0q1nu.spo67j.load(Ordering::Acquire);
-            if v & 1 != 0 {
+            if i0q1nu.spo67j.load(Ordering::Acquire) == dfr87n {
                 return true;
             }
             if (s83ruy() as i64) > o928h1 {
@@ -1185,7 +1234,7 @@ mod m4k9b {
             wvsjs4: [const { AtomicI64::new(0) }; 6],
             ad7liy: [const { AtomicI32::new(-999) }; 6],
             ftgp3j: [const { AtomicI32::new(0) }; 6],
-            dso5v3: AtomicU32::new(0),
+            dso5v3: [const { AtomicU64::new(0) }; 6],
             ir3cir: AtomicI32::new(nx9no1),
             ylgfr6: AtomicI64::new(0),
             og66al: AtomicU16::new(gtoy32(0) as u16),
@@ -1193,7 +1242,7 @@ mod m4k9b {
             vhrrgd: AtomicI64::new(0),
             hrxs8e: AtomicI64::new(0),
             ops2it: AtomicI32::new(-999),
-            spo67j: AtomicU32::new(0),
+            spo67j: AtomicU64::new(0),
             o8jra2: AtomicBool::new(false),
             ag4azq: [const { AtomicU32::new(0) }; 6],
             vvidvd: AtomicU32::new(0),
@@ -1330,8 +1379,7 @@ mod m4k9b {
                         Ordering::Relaxed,
                     );
                 }
-                i0q1nu.dso5v3.store(0, Ordering::Relaxed);
-                i0q1nu.c6aha8.fetch_add(1, Ordering::Release);
+                let o7gen4 = i0q1nu.c6aha8.fetch_add(1, Ordering::AcqRel) + 1;
                 if qojhb6 & 2 != 0 {
                     let n45h1g: u32 = 1;
                     let envhj8 = unsafe {
@@ -1344,8 +1392,8 @@ mod m4k9b {
                         );
                     }
                 }
-                if !oafh3x(&i0q1nu, q471q3 + yux7ti(1_000_000)) {
-                    let v9i5f5 = i0q1nu.dso5v3.load(Ordering::Acquire);
+                if !oafh3x(&i0q1nu, o7gen4, q471q3 + yux7ti(1_000_000)) {
+                    let v9i5f5 = iq2v8r(&i0q1nu, o7gen4);
                     crate::q7k::f13(
                         crate::s!(K35V2DW9),
                         &[&qyrisi, &oiyyvf, &X9(v9i5f5 as u64), &vjvwpk((s83ruy() as i64 - q471q3).unsigned_abs())],
@@ -1441,11 +1489,10 @@ mod m4k9b {
                 let fppq26 = h0ikda + yux7ti(zhflj7);
                 i0q1nu.og66al.store(gtoy32(0) as u16, Ordering::Relaxed);
                 i0q1nu.ylgfr6.store(h0ikda, Ordering::Relaxed);
-                i0q1nu.spo67j.store(0, Ordering::Relaxed);
                 if usm5cl == 2 && usg2nt == 1 {
                     rrev9y(vv5yiv, d9zw62, rhv8y2 + gtoy32(10));
                 }
-                i0q1nu.b401f5.fetch_add(1, Ordering::Release);
+                let b4gen2 = i0q1nu.b401f5.fetch_add(1, Ordering::AcqRel) + 1;
                 k9g78k(fppq26);
                 let b5va06 = s83ruy();
                 unsafe { x1c5s6(w3mv0z); }
@@ -1472,7 +1519,7 @@ mod m4k9b {
                     yz8ih5 = s83ruy();
                 }
                 let c4xcad = s83ruy();
-                let rog8ls = znvlgx(&i0q1nu, s83ruy() as i64 + yux7ti(10_000_000));
+                let rog8ls = znvlgx(&i0q1nu, b4gen2, s83ruy() as i64 + yux7ti(10_000_000));
                 if rog8ls {
                     k9g78k((s83ruy() as i64) + yux7ti(luhbrl));
                 }
