@@ -21,6 +21,7 @@ Release/
   build.ps1                     host tests, cross build, strip helper, verifier
   verify.py                     ELF, disassembly, and content verifier
   README.md                     this document
+  README.txt                    packaged quick-start for the zip root
   .gitignore                    ignores Cargo build output and Python cache
   src/
     main.rs                     module wiring and fail-closed entry point
@@ -29,6 +30,8 @@ Release/
     q7v.rs                      private stack VM and five bytecode programs
     q7x.rs                      flattened state machine, parsers, Linux FFI, driver
   host/cranberry_oneclick.ps1   cleaned host workflow, defaults to this tree
+  ROOT.bat                      packaged launcher with absolute PowerShell fallback
+  platform-tools/               bundled Windows ADB runtime and its notice
   payload/                      cleaned scripts and 8 byte-identical binary assets
   out/wq7x_run                  stripped aarch64 release executable
   out/verification-report.json  machine-readable verifier output
@@ -43,9 +46,12 @@ The release preserves the original workflow contract:
   or write partitions or block devices.
 - The host script targets the verified Quest 3 (`eureka`) build and kernel,
   refuses an unexpected device/build/kernel, requires a fresh boot in enforcing
-  mode, permits one probe and one exploit attempt per boot, refuses to run if a
-  previous attempt is recorded for the current boot, and uses a host lock so two
-  host runs cannot race.
+  mode, permits one probe and up to three exploit attempts per boot, refuses to
+  run if a previous exploit attempt is recorded for the current boot, and uses
+  a host lock so two host runs cannot race. Only clean stage-1 misses (no
+  stage-1 hit or leak, payload not started, SELinux still Enforcing) are
+  retried automatically; a stage-1 hit followed by any failure, a stage-2 or
+  payload failure, or a third miss stops the run and requires a reboot.
 - SELinux is expected to end `Permissive` with raw value `0`. The host verifies
   that final state from the payload bridge and never switches SELinux back to
   enforcing mode. The device safety package is left installed and untouched.
@@ -166,20 +172,50 @@ Run from a normal PowerShell prompt:
 ```
 
 `-Serial` defaults to `$env:ANDROID_SERIAL`, then to the single online ADB
-device. `adb.exe` is resolved from `ANDROID_HOME` / `ANDROID_SDK_ROOT`
-(including the default `%LOCALAPPDATA%\Android\Sdk` location) and then from
+device. The host prefers the bundled `platform-tools\adb.exe` next to the
+Release directory, then falls back to `ANDROID_HOME` / `ANDROID_SDK_ROOT`
+(including the default `%LOCALAPPDATA%\Android\Sdk` location) and then to
 `PATH`; no user-specific or fixed drive path is embedded. `-PayloadDir`
 defaults to `Release/payload`; `-ExploitPath` defaults to
 `Release/out/wq7x_run`. The host script batches device interactions: initial
 checks, one `adb push --sync` for the 12 payload assets plus the exploit, one
-probe call with kernel-log tail, one exploit launch/wait/log call, one root
-verification call, and one multi-file pull.
+probe call with kernel-log tail, up to three exploit launch/wait/log calls (one
+per attempt), one root verification call, and one multi-file pull.
 
-Before staging, the host verifies the helper and manager APK hashes locally and
-on device. After the exploit finishes, it checks the existing bridge, session,
-capability, root, and manager markers, confirms SELinux remained permissive, and
-prints the final proof. If root is already active, it prints the current proof
-and exits without starting another probe or exploit.
+No separate Android SDK or platform-tools installation is required: the
+package ships `platform-tools\adb.exe` with `AdbWinApi.dll`,
+`AdbWinUsbApi.dll`, the upstream `NOTICE.txt`, and `source.properties`. Only
+the ADB runtime is bundled; unrelated tools such as `fastboot.exe` are not
+included. `ROOT.bat` launches PowerShell from its absolute system path when
+available so a stripped `PATH` does not cause a `powershell.exe` lookup
+failure.
+
+Before the probe starts, the host waits for an online ADB device and retries
+transient ADB failures up to five attempts (1.5 s apart). Staging is idempotent
+so a retried push or staging shell call is safe. This host-side retry applies
+only before the probe: once the probe has started, a failed ADB call stops the
+run rather than repeating the probe or exploit call.
+
+Before the probe, and again before every exploit attempt, the host sends
+`input keyevent 223` (sleep) and polls `dumpsys power` for
+`mWakefulness=Asleep`; ADB remains online. If sleep cannot be confirmed within
+the polling window, the host prints a warning and continues. The KASLR probe
+runs once per boot. The exploit is launched up to three times on the same boot.
+A miss is retried automatically only when the log is for the current boot,
+contains `RECLAIM done` with `enforce_after=1`, ends with `EXPLOIT_RC=0`, has no
+stage-1 hit/leak or stage-2/bridge/payload markers, and a follow-up device
+check still shows the same boot id, SELinux Enforcing (`raw=1`), no root, and
+no running `wq7x_run` or `wq7x_kprobe` process. Any stage-1 hit, stage-2 or
+payload failure, unexpected device state, or third miss stops the run and
+requires a reboot; the recorded exploit log then blocks another host run on
+that boot.
+
+Before staging, the host verifies the helper and manager APK hashes locally,
+then verifies all staged hashes on the device before the probe. After the
+exploit finishes, it checks the existing bridge, session, capability, root,
+and manager markers, confirms SELinux remained permissive, and prints the
+final proof. If root is already active, it prints the current proof and exits
+without starting another probe or exploit.
 
 ## Hardening and Obfuscation
 
@@ -727,8 +763,17 @@ git commit -m "Add hardened release tree"
 
 - The runtime relies on the original device build and kernel behavior; host and
   device checks reject other builds rather than guessing addresses.
-- Running a probe or exploit consumes the single allowed attempt for that boot;
-  reboot before retrying after any failed or interrupted run.
+- The probe is allowed once per boot, and the exploit is attempted at most three
+  times per boot. Automatic retries happen only for verified clean stage-1
+  misses; reboot before retrying after any failed or interrupted run, after a
+  stage-1 hit, stage-2 or payload failure, after the third miss, or after a run
+  that has already recorded an attempt for that boot.
+- The race is timing-sensitive and can be affected by background load on the
+  headset. Letting the headset settle after boot before running `ROOT.bat` can
+  improve reliability. The host puts the display to sleep and confirms it is
+  asleep before the probe and before each exploit attempt while ADB stays
+  online; if the device cannot be confirmed asleep, a warning is printed and
+  the flow continues.
 - The helper and manager APK must stay byte-identical; modifying them changes
   the hashes pinned in the host script and verifier.
 - This tree is additive; existing repository files and behavior outside

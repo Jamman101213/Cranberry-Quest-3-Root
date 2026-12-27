@@ -1,7 +1,7 @@
 {
   "tree": {
-    "text_files_scanned": 18,
-    "text_bytes_scanned": 401800,
+    "text_files_scanned": 22,
+    "text_bytes_scanned": 1572664,
     "text_hits": [],
     "payload_files_scanned": 12,
     "payload_hits": [],
@@ -354,7 +354,7 @@
     {
       "name": "authored_text_clean",
       "ok": true,
-      "detail": "0 hit(s) across 18 text files"
+      "detail": "0 hit(s) across 22 text files"
     },
     {
       "name": "payload_assets_clean_of_full_identifiers",

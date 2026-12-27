@@ -11,13 +11,17 @@
 
   The run is runtime-only: it writes to /data, /data/local/tmp, /data/adb and
   tmpfs only. No partition is formatted, flashed, remounted or written. SELinux
-  ends Permissive on purpose and is left that way. The exploit is one attempt
-  per boot: reboot the headset before retrying after any probe/exploit run.
+  ends Permissive on purpose and is left that way. The KASLR probe runs once
+  per boot. The exploit may be attempted up to three times per boot: a clean
+  stage-1 miss is retried automatically, while a stage-2/payload failure or
+  the third miss requires a reboot. The host puts the headset display to sleep
+  before the probe and checks its sleep state before each exploit attempt.
 
   Host work is batched to keep the flow fast: one shell call for the initial
   checks, one batched `adb push --sync` for staging (unchanged files are
-  skipped), one shell call for the probe plus kernel-log tail, one for the
-  exploit launch/wait/log, one for the root checks, and one multi-file pull.
+  skipped), one shell call for the probe plus kernel-log tail, up to three for
+  exploit launch/wait/log (one per attempt), one for the root checks, and one
+  multi-file pull.
 
 .PARAMETER Serial
   ADB serial. Defaults to $env:ANDROID_SERIAL, then to adb's single Quest 3.
@@ -39,10 +43,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-# A second ROOT.bat window must never start a second probe or exploit: two
-# copies racing on the same boot are the one reliable way to break the
-# single-probe/one-attempt-per-boot rules. The OS releases this handle if the
-# process is closed or killed.
+# A second ROOT.bat window must never start a second probe or batch of exploit
+# attempts: two copies racing on the same boot are the one reliable way to
+# break the single-probe/bounded-attempt rules. The OS releases this handle if
+# the process is closed or killed.
 $lockPath = Join-Path $env:TEMP 'cranberry-oneclick.lock'
 try {
     $script:RunLock = [IO.File]::Open(
@@ -53,7 +57,11 @@ try {
     exit 1
 }
 
-$touched = $false
+$script:Touched = $false
+$HostRetryCount = 5
+$HostRetryDelayMs = 1500
+$MaxExploitAttempts = 3
+$ExploitRetryDelayMs = 1500
 
 $ReleaseDir = Split-Path -Parent $PSScriptRoot
 $Tmp = '/data/local/tmp'
@@ -84,6 +92,8 @@ function Write-Step([string]$Text) {
 }
 
 function Find-Adb {
+    $bundled = Join-Path $ReleaseDir 'platform-tools\adb.exe'
+    if (Test-Path -LiteralPath $bundled -PathType Leaf) { return $bundled }
     $sdkRoots = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT)
     if ($env:LOCALAPPDATA) {
         $sdkRoots += (Join-Path $env:LOCALAPPDATA 'Android\Sdk')
@@ -98,49 +108,99 @@ function Find-Adb {
         $command = Get-Command adb -ErrorAction SilentlyContinue
     }
     if ($command) { return $command.Source }
-    throw 'adb.exe was not found. Install Android platform-tools, add it to PATH, or set ANDROID_HOME/ANDROID_SDK_ROOT.'
+    throw 'adb.exe was not found. Reinstall the package with its bundled platform-tools folder, set ANDROID_HOME/ANDROID_SDK_ROOT, or add adb to PATH.'
 }
 
 $Adb = Find-Adb
 
 function Resolve-AdbSerial {
     if ($script:Serial) { return $script:Serial }
-    $lines = & $Adb devices 2>$null | Select-Object -Skip 1 |
-        Where-Object { $_ -match '\sdevice(\s|$)' }
-    $serials = @($lines | ForEach-Object { ($_ -split '\s+')[0] })
-    if ($serials.Count -eq 0) {
-        throw 'No ADB device is online. Connect USB, enable Wireless debugging, then retry.'
+    $lastSeen = ''
+    for ($attempt = 1; $attempt -le $HostRetryCount; $attempt++) {
+        $devicesText = ''
+        try {
+            $devicesText = Invoke-Adb -Arguments @('devices') -RetryCount 1
+        } catch {
+            $lastSeen = ($_.Exception.Message -replace "`n", ' ')
+        }
+        $serials = @()
+        $states = @()
+        foreach ($line in ($devicesText -split "`n")) {
+            $trim = $line.Trim()
+            if (-not $trim -or $trim -match '^List of devices attached' -or $trim.StartsWith('*')) { continue }
+            if ($trim -match '^(\S+)\s+(\S.*)$') {
+                $candidateSerial = $Matches[1]
+                $state = $Matches[2].Trim()
+                if ($state -eq 'device') { $serials += $candidateSerial }
+                elseif ($state -match '^(offline|unauthorized|authorizing|recovery|sideload|bootloader|no permissions)') {
+                    $states += ($candidateSerial + ' (' + $state + ')')
+                }
+            }
+        }
+        if ($serials.Count -eq 1) { return $serials[0] }
+        if ($serials.Count -gt 1) {
+            foreach ($candidate in $serials) {
+                $codename = (Invoke-Adb -Arguments @('-s', $candidate, 'shell', 'getprop ro.product.device') -AllowFailure).Trim()
+                if ($codename -eq 'eureka') { return $candidate }
+            }
+            throw ("Multiple ADB devices are online. Pass -Serial <serial>; the Quest 3 is the " +
+                "'eureka' device. Found: " + ($serials -join ', '))
+        }
+        if ($states.Count -gt 0) { $lastSeen = ($states -join ', ') }
+        if ($attempt -lt $HostRetryCount) {
+            Write-Host ("  No online ADB device yet (attempt {0}/{1}); waiting for USB or Wireless debugging..." -f $attempt, $HostRetryCount) -ForegroundColor Yellow
+            Start-Sleep -Milliseconds $HostRetryDelayMs
+        }
     }
-    if ($serials.Count -eq 1) { return $serials[0] }
-    foreach ($candidate in $serials) {
-        $codename = (& $Adb -s $candidate shell getprop ro.product.device 2>$null | Out-String).Trim()
-        if ($codename -eq 'eureka') { return $candidate }
+    if ($lastSeen) {
+        throw "No online ADB device (saw: $lastSeen). Authorize USB debugging or reconnect Wireless debugging, then retry."
     }
-    throw ("Multiple ADB devices are online. Pass -Serial <serial>; the Quest 3 is the " +
-        "'eureka' device. Found: " + ($serials -join ', '))
+    throw 'No ADB device is online. Connect USB, enable Wireless debugging, then retry.'
 }
 
 function Invoke-Adb {
     param(
         [Parameter(Mandatory)][string[]]$Arguments,
-        [switch]$AllowFailure
+        [switch]$AllowFailure,
+        [int]$RetryCount = $HostRetryCount
     )
     $full = @()
     if ($script:Serial) { $full += @('-s', $script:Serial) }
     $full += $Arguments
-    $previous = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $output = & $Adb @full 2>&1
-        $code = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $previous
+    # Retry only before the single probe has started. After $script:Touched is
+    # set, a failed ADB call stops the run so no probe or exploit is repeated.
+    $attempts = 1
+    if (-not $script:Touched -and -not $AllowFailure) {
+        $attempts = [Math]::Max(1, $RetryCount)
     }
-    $text = (($output | ForEach-Object { "$_" }) -join "`n") -replace "`r", ''
-    if ($code -ne 0 -and -not $AllowFailure) {
+    for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $output = $null
+        $code = 1
+        try {
+            $output = & $Adb @full 2>&1
+            $code = $LASTEXITCODE
+        } catch {
+            $output = @($_.Exception.Message)
+            $code = 1
+        } finally {
+            $ErrorActionPreference = $previous
+        }
+        $text = (($output | ForEach-Object { "$_" }) -join "`n") -replace "`r", ''
+        if ($code -eq 0 -or $AllowFailure) {
+            return $text
+        }
+        if ($attempt -lt $attempts) {
+            $summary = ($text -split "`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
+            if (-not $summary) { $summary = 'no output' }
+            if ($summary.Length -gt 140) { $summary = $summary.Substring(0, 140) + '...' }
+            Write-Host ("  ADB {0} failed (attempt {1}/{2}, rc={3}); retrying in {4} ms: {5}" -f $Arguments[0], $attempt, $attempts, $code, $HostRetryDelayMs, $summary) -ForegroundColor Yellow
+            Start-Sleep -Milliseconds $HostRetryDelayMs
+            continue
+        }
         throw "adb $($Arguments -join ' ') failed (rc=$code): $text"
     }
-    return $text
 }
 
 function Sh([string]$Command) {
@@ -172,6 +232,47 @@ function Get-Marked([string]$Text, [string]$Name) {
         return $Matches[1].Trim()
     }
     return ''
+}
+
+# Put the display to sleep and poll dumpsys power until it reports Asleep.
+# KEYCODE_SLEEP (223) only puts the device to sleep; it never wakes it. ADB
+# stays online while the display is off.
+function Set-DeviceAsleep {
+    $cmd = @'
+input keyevent 223 >/dev/null 2>&1
+i=0
+state=unknown
+while [ $i -lt 10 ]; do
+  state=$(dumpsys power 2>/dev/null | grep 'mWakefulness=' | head -n 1)
+  case "$state" in
+    *Asleep*) echo SLEEP_STATE=Asleep; exit 0;;
+  esac
+  if [ $i -eq 2 ]; then input keyevent 223 >/dev/null 2>&1; fi
+  sleep 0.4
+  i=$((i+1))
+done
+echo SLEEP_STATE=Unknown
+echo SLEEP_DETAIL=$state
+'@
+    $out = Sh $cmd
+    $state = Get-Marked $out 'SLEEP_STATE'
+    $detail = Get-Marked $out 'SLEEP_DETAIL'
+    if (-not $detail -and $state -ne 'Asleep') {
+        $detail = (($out -split "`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
+    }
+    return [pscustomobject]@{ Asleep = ($state -eq 'Asleep'); State = $state; Detail = $detail }
+}
+
+function Confirm-DeviceAsleep([string]$Context) {
+    $sleep = Set-DeviceAsleep
+    if ($sleep.Asleep) {
+        Write-Host ("  display asleep (mWakefulness=Asleep) {0}" -f $Context)
+        return $true
+    }
+    $detail = $sleep.Detail
+    if (-not $detail) { $detail = 'no sleep state reported' }
+    Write-Host ("  WARNING: could not confirm the display is asleep {0}: {1}" -f $Context, $detail) -ForegroundColor Yellow
+    return $false
 }
 
 # Return the text between two marker lines (used for the batched verify read).
@@ -238,6 +339,63 @@ function Get-FilterWarn([string]$LogText) {
     return [pscustomobject]@{ X28 = $last; Blocks = $blocks; Stamp = $lastStamp }
 }
 
+# A clean stage-1 miss means the exploit ran to completion without touching
+# the kernel target: the log has this boot's header, RECLAIM exited with
+# SELinux still enforcing, EXPLOIT_RC=0, and no stage-1 hit/leak, stage-2,
+# bridge, or payload markers. Only this case may be retried on the same boot.
+function Test-CleanStage1Miss([string]$LogText, [string]$BootId) {
+    if (-not $LogText -or -not $BootId) { return $false }
+    if ($LogText -notmatch '(?m)^BOOT_ID actual=([0-9a-fA-F-]+)\b') { return $false }
+    if ($Matches[1] -ne $BootId) { return $false }
+    if ($LogText -notmatch '(?m)^EXPLOIT_RC=0\s*$') { return $false }
+    if ($LogText -notmatch '(?m)^RECLAIM done\b[^\n]*\benforce_after=1\b') { return $false }
+    foreach ($marker in @('STAGE1_HIT', 'STAGE1_LEAK', 'STAGE2_', 'CRANBERRY_PAYLOAD',
+                          'BRIDGE_', 'SESSION_RC=', 'ROOT_RESULT')) {
+        if ($LogText -match [regex]::Escape($marker)) { return $false }
+    }
+    return $true
+}
+
+# Re-check the device after a clean stage-1 miss before allowing another
+# attempt on the same boot. Any change in boot, SELinux, root state, or a
+# surviving worker refuses the retry.
+function Assert-CleanMissDeviceState([string]$ExpectedBootId, [int]$Attempt) {
+    $cmd = @'
+echo BOOT_ID=$(cat /proc/sys/kernel/random/boot_id)
+echo ENFORCE=$(getenforce)
+echo ENFORCE_RAW=$(cat /sys/fs/selinux/enforce)
+echo SHELL_ID=$(id)
+echo SU_ID=$(timeout 10 su -c id 2>/dev/null)
+echo PROCS_BEGIN
+ps -A -o pid,args
+echo PROCS_END
+'@
+    $state = Sh $cmd
+    $stateBoot = Get-Marked $state 'BOOT_ID'
+    if ($stateBoot -ne $ExpectedBootId) {
+        throw "Exploit attempt $Attempt was a clean stage-1 miss, but the boot id changed or is unreadable ('$stateBoot'). Start again on the current boot."
+    }
+    $enforce = Get-Marked $state 'ENFORCE'
+    $enforceRaw = Get-Marked $state 'ENFORCE_RAW'
+    if ($enforce -ne 'Enforcing' -or $enforceRaw -ne '1') {
+        throw "Exploit attempt $Attempt was a clean stage-1 miss, but SELinux is '$enforce' (raw=$enforceRaw) afterward. Refusing to retry; reboot the headset."
+    }
+    $shellIdentity = Get-Marked $state 'SHELL_ID'
+    $suId = Get-Marked $state 'SU_ID'
+    if ($shellIdentity -match 'uid=0' -or $suId -match 'uid=0') {
+        throw "Exploit attempt $Attempt was a clean stage-1 miss, but root appeared afterward. Refusing to retry; reboot the headset."
+    }
+    $procs = ''
+    if ($state -match '(?s)PROCS_BEGIN\n(.*?)\nPROCS_END') { $procs = $Matches[1] }
+    $busy = @()
+    foreach ($line in ($procs -split "`n")) {
+        if ($line -match 'wq7x_run|wq7x_kprobe') { $busy += $line.Trim() }
+    }
+    if ($busy.Count -gt 0) {
+        throw ("Exploit attempt {0} was a clean stage-1 miss, but a previous probe/exploit process is still running: {1}. Refusing to retry; reboot the headset." -f $Attempt, ($busy -join '; '))
+    }
+}
+
 try {
     $Serial = Resolve-AdbSerial
     $script:Serial = $Serial
@@ -285,8 +443,9 @@ echo PROCS_END
         exit 0
     }
 
-    # The exploit is a one-shot path per boot. If a previous run on this boot
-    # already started it, refuse rather than racing a second credential swap.
+    # The host allows one probe and up to three exploit attempts per boot in a
+    # single run. If a previous run on this boot already started the exploit,
+    # refuse rather than racing another credential swap outside those bounds.
     $prevBootLine = Get-Marked $pre 'PREV_BOOT'
     if ($prevBootLine -match ("BOOT_ID actual=" + [regex]::Escape($bootId))) {
         throw "An exploit run is already recorded for this boot ($bootId). Reboot the headset before retrying."
@@ -397,7 +556,7 @@ echo PROCS_END
     foreach ($name in $assets.Keys) {
         $leaf = Split-Path -Leaf $assets[$name]
         if ($leaf -ne $name) {
-            $renameLines += "mv -f $leaf $name || echo STAGE_MV_FAIL_$name"
+            $renameLines += "if [ -e $leaf ]; then mv -f $leaf $name || echo STAGE_MV_FAIL_$name; fi"
         }
     }
     $stageCmd = @'
@@ -439,9 +598,15 @@ echo STAGE_DONE
     Write-Host "  All $($assets.Count) staged hashes match on the device." -ForegroundColor Green
     Complete-Phase 'staging'
 
+    # The race is sensitive to background load. Put the display to sleep
+    # before spending the single per-boot probe. This is still before
+    # $script:Touched, so a transient ADB failure here is retried safely and
+    # no probe or exploit has run yet.
+    $null = Confirm-DeviceAsleep 'before the probe'
+
     Start-Phase
     Write-Step 'Leaking the KASLR slide with one filter probe'
-    $touched = $true
+    $script:Touched = $true
     $probeCmd = @'
 echo PROBE_START=$(date '+%m-%d %H:%M:%S')
 cd /data/local/tmp || exit 1
@@ -487,8 +652,15 @@ logcat -b kernel -d -t 512
     Complete-Phase 'probe'
 
     Start-Phase
-    Write-Step 'Running the hardened exploit (one attempt)'
-    $exploitCmd = @'
+    $logText = ''
+    $payloadRc = $null
+    for ($attempt = 1; $attempt -le $MaxExploitAttempts; $attempt++) {
+        Write-Step ("Running the hardened exploit (attempt {0}/{1})" -f $attempt, $MaxExploitAttempts)
+        if ($attempt -gt 1) {
+            Start-Sleep -Milliseconds $ExploitRetryDelayMs
+        }
+        $null = Confirm-DeviceAsleep ("before exploit attempt {0}/{1}" -f $attempt, $MaxExploitAttempts)
+        $exploitCmd = @'
 cd /data/local/tmp || exit 1
 rm -f cranberry_exploit.log
 setsid sh -c './wq7x_run __ARGS__ >cranberry_exploit.log 2>&1; echo EXPLOIT_RC=$? >>cranberry_exploit.log' >/dev/null 2>&1 </dev/null &
@@ -500,16 +672,31 @@ sleep 2
 timeout 900 sh -c 'while ! grep -q CRANBERRY_PAYLOAD_DONE cranberry_exploit.log 2>/dev/null && ! grep -q EXPLOIT_RC cranberry_exploit.log 2>/dev/null; do sleep 0.2; done'
 cat cranberry_exploit.log
 '@
-    $exploitCmd = $exploitCmd.Replace('__ARGS__', $ExploitArgs)
-    $exploitOut = Sh $exploitCmd
-    $logText = (($exploitOut -split "`n") | Where-Object { $_ -notmatch '^EXPLOIT_STARTED=' }) -join "`n"
-    $payloadRc = $null
-    if ($logText -match 'CRANBERRY_PAYLOAD_DONE rc=(\d+)') {
-        $payloadRc = $Matches[1]
+        $exploitCmd = $exploitCmd.Replace('__ARGS__', $ExploitArgs)
+        $exploitOut = Sh $exploitCmd
+        $logText = (($exploitOut -split "`n") | Where-Object { $_ -notmatch '^EXPLOIT_STARTED=' }) -join "`n"
+        $payloadRc = $null
+        if ($logText -match 'CRANBERRY_PAYLOAD_DONE rc=(\d+)') {
+            $payloadRc = $Matches[1]
+        }
+        if ($null -eq $payloadRc) {
+            if (-not (Test-CleanStage1Miss $logText $bootId)) {
+                $lastLines = (($logText -split "`n") | Where-Object { $_ } | Select-Object -Last 12) -join "`n"
+                throw ("Exploit attempt {0}/{1} did not complete and is not a clean stage-1 miss. Refusing to retry automatically; reboot the headset before retrying. Last device output:`n{2}" -f $attempt, $MaxExploitAttempts, $lastLines)
+            }
+            # Let the setsid wrapper finish exiting before checking for stragglers.
+            Start-Sleep -Milliseconds 500
+            Assert-CleanMissDeviceState $bootId $attempt
+            if ($attempt -ge $MaxExploitAttempts) {
+                throw ("All {0} exploit attempts on this boot ended in clean stage-1 misses. Reboot the headset before retrying." -f $MaxExploitAttempts)
+            }
+            Write-Host ("  Attempt {0}/{1} was a clean stage-1 miss (no stage-1 hit, SELinux still Enforcing); will retry on this boot." -f $attempt, $MaxExploitAttempts) -ForegroundColor Yellow
+            continue
+        }
+        break
     }
     if ($null -eq $payloadRc) {
-        $lastLines = (($logText -split "`n") | Where-Object { $_ } | Select-Object -Last 12) -join "`n"
-        throw "The exploit/payload did not finish or exited without its done marker. Last device output:`n$lastLines"
+        throw 'The exploit finished without a payload result. Reboot before retrying.'
     }
     if ($payloadRc -ne '0') {
         throw "The Cranberry payload returned rc=$payloadRc. Reboot before retrying."
@@ -531,6 +718,7 @@ cat cranberry_exploit.log
     }
 
     Write-Host ''
+    Write-Host ("  exploit attempt {0}/{1} reached the payload" -f $attempt, $MaxExploitAttempts) -ForegroundColor Green
     Write-Host '--- exploit and payload proof (from device) ---'
     foreach ($line in ($logText -split "`n")) {
         if ($line -match '^(BOOT_ID|KASLR_LOGCAT|KASLR slide=|STAGE1_HIT|STAGE1_LEAK|STAGE2_PREP_HIT|STAGE2_FINAL_ARMED|STAGE2_FINAL_HIT|ROOT_RESULT|===== cranberry payload bridge =====|CRANBERRY_PAYLOAD_START|BRIDGE_PID=|uid=0\(root\)|CapEff:|BRIDGE_ENFORCE_RAW=|BRIDGE_GETENFORCE=|BRIDGE_CONTEXT=|SESSION_RC=|BRIDGE_ENFORCE_AFTER_RAW=|BRIDGE_GETENFORCE_AFTER=|CRANBERRY_PAYLOAD_DONE|EXPLOIT_RC=)') {
@@ -696,7 +884,7 @@ sha256sum $P
 } catch {
     Write-Host ''
     Write-Host "FAILED: $($_.Exception.Message)" -ForegroundColor Red
-    if ($touched) {
+    if ($script:Touched) {
         try {
             $tail = ShSoft "tail -n 25 $Tmp/cranberry_exploit.log 2>/dev/null"
             if ($tail) {
