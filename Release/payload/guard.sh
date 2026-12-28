@@ -32,6 +32,7 @@ ADB64=/data/adb/magisk/magisk64
 BB=/data/adb/magisk/busybox
 MAGISKTMP=/debug_ramdisk
 INTLROOT="$MAGISKTMP/.magisk"
+BRIDGE_DIR=/system/bin/.hx
 STAGE_MARK=/data/local/tmp/.hx_magisk_stage
 SHIM=/data/local/tmp/librootbeer_su.so
 BOOTSTRAP_GRACE=30
@@ -283,29 +284,114 @@ sweep_worker_leaks() {
   return 0
 }
 
-# True when a namespace's mountinfo still shows a real Magisk leak at
-# /debug_ramdisk: either a tmpfs at the path or any child mount beneath it.
-# A leftover bind of the empty base directory is harmless and excluded.
-debug_ramdisk_leak_in() {
+# Print the major:minor device of the topmost Magisk tmpfs at $MAGISKTMP in
+# this namespace, but only when it is a private root tmpfs named "magisk".
+# The topmost mount is the one with no child mount at the same mountpoint in
+# the parent chain; mount IDs are not monotonic with stacking order.
+magisk_tmpfs_dev() {
+  "$BB" awk -v m="$MAGISKTMP" '
+    $5 == m {
+      n++
+      id[n] = $1; par[n] = $2; dev[n] = $3; root[n] = $4
+      sep = 0; shared = 0
+      for (i = 7; i <= NF; i++) {
+        if ($i == "-") { sep = i; break }
+        if ($i ~ /^(shared|master):/) shared = 1
+      }
+      fst[n] = (sep > 0 ? $(sep + 1) : "")
+      src[n] = (sep > 0 ? $(sep + 2) : "")
+      sh[n] = shared
+    }
+    END {
+      if (n == 0) exit
+      for (i = 1; i <= n; i++) haschild[par[i]] = 1
+      top = 0
+      for (i = 1; i <= n; i++) if (!haschild[id[i]]) top = i
+      if (top && !sh[top] && root[top] == "/" && fst[top] == "tmpfs" && src[top] == "magisk") print dev[top]
+    }
+  ' /proc/self/mountinfo 2>/dev/null
+}
+
+# True when this namespace has exactly one private tmpfs at /debug_ramdisk
+# (the live Magisk tmpfs), no child mounts beneath it, and no shared mount at
+# or below the path.
+debug_ramdisk_self_ok() {
   "$BB" awk -v m="$MAGISKTMP" '
     $5 == m || index($5, m "/") == 1 {
       if (index($5, m "/") == 1) bad = 1
+      sep = 0; shared = 0
       for (i = 7; i <= NF; i++) {
-        if ($i == "-") {
-          if ($(i + 1) == "tmpfs") bad = 1
-          break
+        if ($i == "-") { sep = i; break }
+        if ($i ~ /^(shared|master):/) shared = 1
+      }
+      if (shared) any_shared = 1
+      if ($5 == m) {
+        n++
+        id[n] = $1; par[n] = $2; root[n] = $4
+        fst = (sep > 0 ? $(sep + 1) : "")
+        fst[n] = fst
+        if (fst == "tmpfs") {
+          ntmp++
+          if (sep <= 0 || root[n] != "/" || $(sep + 2) != "magisk") bad = 1
         }
       }
     }
-    END { exit bad ? 0 : 1 }
+    END {
+      if (n == 0) exit 1
+      for (i = 1; i <= n; i++) haschild[par[i]] = 1
+      top = 0
+      for (i = 1; i <= n; i++) if (!haschild[id[i]]) top = i
+      exit (top && !bad && !any_shared && ntmp == 1 && fst[top] == "tmpfs") ? 0 : 1
+    }
+  ' /proc/self/mountinfo 2>/dev/null
+}
+
+# True when a namespace's mountinfo still shows a real Magisk leak at
+# /debug_ramdisk: any child mount beneath it, a shared/master tmpfs at the
+# path, or a tmpfs that is not the current private root Magisk tmpfs
+# superblock. A bare bind of the empty base directory is harmless and
+# excluded. Intentional private bridge binds of the current Magisk tmpfs in
+# zygote/app namespaces are accepted (stacked identical private binds of the
+# same superblock expose nothing extra; self and zygotes still require one).
+debug_ramdisk_leak_in() {
+  _g_lt_dev=$(magisk_tmpfs_dev)
+  "$BB" awk -v m="$MAGISKTMP" -v wantdev="$_g_lt_dev" '
+    $5 == m || index($5, m "/") == 1 {
+      if (index($5, m "/") == 1) { bad = 1; next }
+      sep = 0; shared = 0
+      for (i = 7; i <= NF; i++) {
+        if ($i == "-") { sep = i; break }
+        if ($i ~ /^(shared|master):/) shared = 1
+      }
+      fst = (sep > 0 ? $(sep + 1) : "")
+      src = (sep > 0 ? $(sep + 2) : "")
+      if (fst == "tmpfs") {
+        ntmp++
+        if (shared) bad = 1
+        if (wantdev == "" || $3 != wantdev) bad = 1
+        if ($4 != "/" || src != "magisk") bad = 1
+      }
+      n++
+      id[n] = $1; par[n] = $2; fst[n] = fst
+    }
+    END {
+      if (n > 0) {
+        for (i = 1; i <= n; i++) haschild[par[i]] = 1
+        top = 0
+        for (i = 1; i <= n; i++) if (!haschild[id[i]]) top = i
+        if (ntmp > 0 && (!top || fst[top] != "tmpfs")) bad = 1
+      }
+      exit bad ? 0 : 1
+    }
   ' "$1" 2>/dev/null
 }
 
-# Sweep real leaks (tmpfs at /debug_ramdisk or any mount beneath it) out of
-# other mount namespaces. Propagated empty bind copies of the base directory
-# are harmless and left alone. Unmounting a /debug_ramdisk mount in a peer
-# namespace can propagate into our own mount, so this must only run when this
-# namespace has no /debug_ramdisk mount that must survive.
+# Sweep real leaks (shared/unexpected tmpfs at /debug_ramdisk or any mount
+# beneath it) out of every other mount namespace. Propagated empty bind copies
+# of the base directory and the intentional private root tmpfs bind in a
+# zygote/app namespace are harmless and left alone. Unmounting a /debug_ramdisk
+# mount in a peer namespace can propagate into our own mount, so this must only
+# run when this namespace has no /debug_ramdisk mount that must survive.
 sweep_debug_ramdisk_copies() {
   [ -x "$BB" ] || return 1
   _g_dc_self=$(readlink /proc/self/ns/mnt 2>/dev/null) || return 1
@@ -371,31 +457,14 @@ sweep_debug_ramdisk_copies() {
   return 0
 }
 
-# True only when the topmost /debug_ramdisk mount here is a private tmpfs,
-# every mount at/below it is private, and no other namespace sees a tmpfs at
-# that path or any child mount beneath it.
+# True only when the topmost /debug_ramdisk mount here is a private tmpfs
+# with no child mounts/shared mounts, and every other namespace has only the
+# underlying base directory, a bare empty bind, or the intentional private
+# root tmpfs bind of the same Magisk superblock in zygote/app namespaces.
 debug_ramdisk_privacy_ok() {
   [ -x "$BB" ] || return 1
   _g_dp_why=""
-  _g_dp_ok=$("$BB" awk -v m="$MAGISKTMP" '
-    $5 == m || index($5, m "/") == 1 {
-      shared = 0; sep = 0
-      for (i = 7; i <= NF; i++) {
-        if ($i == "-") { sep = i; break }
-        if ($i ~ /^(shared|master):/) shared = 1
-      }
-      if (shared) any_shared = 1
-      if ($5 == m) {
-        id = $1 + 0
-        if (!found || id > maxid) {
-          found = 1; maxid = id
-          topfs = (sep > 0 ? $(sep + 1) : "")
-        }
-      }
-    }
-    END { print (found && !any_shared && topfs == "tmpfs") ? 1 : 0 }
-  ' /proc/self/mountinfo 2>/dev/null)
-  if [ "$_g_dp_ok" != 1 ]; then
+  if ! debug_ramdisk_self_ok; then
     _g_dp_why="self-top-not-private-tmpfs-or-shared-mount"
     return 1
   fi
@@ -414,6 +483,282 @@ debug_ramdisk_privacy_ok() {
       return 1
     fi
   done
+  return 0
+}
+
+# --- /debug_ramdisk namespace bridge -----------------------------------------
+# magiskd and this init/shell namespace see the Magisk tmpfs at /debug_ramdisk,
+# while isolated zygote/app namespaces only see the underlying empty ext4
+# directory. The guard keeps a private root tmpfs bind of the live Magisk
+# superblock in every isolated zygote namespace so app-UID clients can open
+# /debug_ramdisk/.magisk/device/socket. The shared /system/bin tmpfs mirror is
+# used as a temporary propagation bridge; /system/bin/.hx is removed again.
+
+# Print one isolated zygote PID per distinct non-init mount namespace.
+isolated_zygote_pids() {
+  _g_siz_self=$(readlink /proc/self/ns/mnt 2>/dev/null)
+  _g_siz_seen=" "
+  for _g_siz_name in zygote64 zygote app_zygote; do
+    for _g_siz_p in $(pidof "$_g_siz_name" 2>/dev/null); do
+      case "$_g_siz_p" in ''|*[!0-9]*) continue ;; esac
+      [ -r "/proc/$_g_siz_p/ns/mnt" ] || continue
+      _g_siz_ns=$(readlink "/proc/$_g_siz_p/ns/mnt" 2>/dev/null) || continue
+      [ -n "$_g_siz_ns" ] && [ "$_g_siz_ns" != "$_g_siz_self" ] || continue
+      case "$_g_siz_seen" in *" $_g_siz_ns "*) continue ;; esac
+      _g_siz_seen="$_g_siz_seen$_g_siz_ns "
+      echo "$_g_siz_p"
+    done
+  done
+}
+
+# True when $BRIDGE_DIR has a mount in the given namespace ("self" or a PID).
+# With an empty device argument any mount matches; otherwise only a root tmpfs
+# of the wanted device.
+bridge_mount_in_pid() {
+  _g_sbm_p=$1
+  _g_sbm_want=${2:-}
+  if [ "$_g_sbm_p" = self ]; then
+    _g_sbm_file=/proc/self/mountinfo
+  else
+    _g_sbm_file=/proc/$_g_sbm_p/mountinfo
+  fi
+  "$BB" awk -v d="$BRIDGE_DIR" -v wantdev="$_g_sbm_want" '
+    $5 == d {
+      sep = 0
+      for (i = 7; i <= NF; i++) {
+        if ($i == "-") { sep = i; break }
+      }
+      fst = (sep > 0 ? $(sep + 1) : "")
+      if (wantdev == "") { found = 1 }
+      else if (fst == "tmpfs" && $3 == wantdev && $4 == "/") { found = 1 }
+    }
+    END { exit found ? 0 : 1 }
+  ' "$_g_sbm_file" 2>/dev/null
+}
+
+# True when a zygote namespace has exactly one topmost private root Magisk
+# tmpfs bind at /debug_ramdisk, no child mounts, and a reachable daemon socket.
+zygote_bridge_valid() {
+  _g_sbv_p=$1
+  _g_sbv_dev=$2
+  case "$_g_sbv_p" in ''|*[!0-9]*) return 1 ;; esac
+  [ -n "$_g_sbv_dev" ] || return 1
+  [ -S "/proc/$_g_sbv_p/root$MAGISKTMP/.magisk/device/socket" ] || return 1
+  "$BB" awk -v m="$MAGISKTMP" -v wantdev="$_g_sbv_dev" '
+    $5 == m || index($5, m "/") == 1 {
+      if (index($5, m "/") == 1) { bad = 1; next }
+      sep = 0; shared = 0
+      for (i = 7; i <= NF; i++) {
+        if ($i == "-") { sep = i; break }
+        if ($i ~ /^(shared|master):/) shared = 1
+      }
+      fst = (sep > 0 ? $(sep + 1) : "")
+      src = (sep > 0 ? $(sep + 2) : "")
+      if (fst == "tmpfs") ntmp++
+      n++
+      id[n] = $1; par[n] = $2; dev[n] = $3; roots[n] = $4
+      fsts[n] = fst; srcs[n] = src; shs[n] = shared
+    }
+    END {
+      if (n == 0) exit 1
+      for (i = 1; i <= n; i++) haschild[par[i]] = 1
+      top = 0
+      for (i = 1; i <= n; i++) if (!haschild[id[i]]) top = i
+      exit (top && !bad && ntmp == 1 && fsts[top] == "tmpfs" && dev[top] == wantdev && roots[top] == "/" && srcs[top] == "magisk" && !shs[top]) ? 0 : 1
+    }
+  ' "/proc/$_g_sbv_p/mountinfo" 2>/dev/null
+}
+
+# True when the in-memory /system/bin mirror is a single shared tmpfs layer
+# with both magisk and su present, so mounts under it propagate to slaves.
+system_bin_mirror_shared() {
+  [ -x "$BB" ] || return 1
+  mounted_tmpfs_at /system/bin || return 1
+  [ "$(tmpfs_mount_count /proc/mounts)" = 1 ] || return 1
+  [ -e /system/bin/magisk ] && [ -e /system/bin/su ] || return 1
+  "$BB" awk -v m=/system/bin '
+    $5 == m {
+      n++
+      sep = 0; shared = 0
+      for (i = 7; i <= NF; i++) {
+        if ($i == "-") { sep = i; break }
+        if ($i ~ /^shared:/) shared = 1
+      }
+      if (shared) sh = 1
+      if (sep <= 0 || $(sep + 1) != "tmpfs") bad = 1
+    }
+    END { exit (n == 1 && sh && !bad) ? 0 : 1 }
+  ' /proc/self/mountinfo 2>/dev/null
+}
+
+# Unmount /system/bin/.hx in this namespace and any zygote namespace, then
+# remove the helper directory. Never removes the directory while mounted.
+cleanup_bridge_artifacts() {
+  [ -x "$BB" ] || return 1
+  _g_sba_n=0
+  while bridge_mount_in_pid self "" && [ "$_g_sba_n" -lt 8 ]; do
+    "$BB" umount -l "$BRIDGE_DIR" 2>/dev/null || break
+    _g_sba_n=$((_g_sba_n + 1))
+  done
+  bridge_mount_in_pid self "" && return 1
+  # Find any other mount namespace that still carries a propagated copy.
+  _g_sba_self=$(readlink /proc/self/ns/mnt 2>/dev/null) || _g_sba_self=""
+  _g_sba_seen=" "
+  _g_sba_files=$("$BB" awk -v d="$BRIDGE_DIR" '$2 == d { print FILENAME }' /proc/[0-9]*/mounts 2>/dev/null | sort -u)
+  for _g_sba_f in $_g_sba_files; do
+    [ -r "$_g_sba_f" ] || continue
+    _g_sba_p=${_g_sba_f#/proc/}; _g_sba_p=${_g_sba_p%/mounts}
+    case "$_g_sba_p" in ''|*[!0-9]*) continue ;; esac
+    _g_sba_ns=$(readlink "/proc/$_g_sba_p/ns/mnt" 2>/dev/null) || continue
+    [ "$_g_sba_ns" != "$_g_sba_self" ] || continue
+    case "$_g_sba_seen" in *" $_g_sba_ns "*) continue ;; esac
+    _g_sba_seen="$_g_sba_seen$_g_sba_ns "
+    _g_sba_n=0
+    while bridge_mount_in_pid "$_g_sba_p" "" && [ "$_g_sba_n" -lt 8 ]; do
+      "$BB" nsenter -t "$_g_sba_p" -m -- "$BB" umount -l "$BRIDGE_DIR" 2>/dev/null || break
+      _g_sba_n=$((_g_sba_n + 1))
+    done
+  done
+  bridge_mount_in_pid self "" && return 1
+  if [ -e "$BRIDGE_DIR" ] || [ -L "$BRIDGE_DIR" ]; then
+    "$BB" rmdir "$BRIDGE_DIR" 2>/dev/null || rmdir "$BRIDGE_DIR" 2>/dev/null || \
+      "$BB" rm -f "$BRIDGE_DIR" 2>/dev/null || rm -f "$BRIDGE_DIR" 2>/dev/null || true
+  fi
+  if [ -e "$BRIDGE_DIR" ] || [ -L "$BRIDGE_DIR" ]; then
+    return 1
+  fi
+  # Re-scan to prove no namespace still mounts the helper path.
+  _g_sba_left=$("$BB" awk -v d="$BRIDGE_DIR" '$2 == d { print FILENAME; exit }' /proc/[0-9]*/mounts 2>/dev/null)
+  [ -z "$_g_sba_left" ] || return 1
+  for _g_sba_p in $(isolated_zygote_pids); do
+    bridge_mount_in_pid "$_g_sba_p" "" && return 1
+  done
+  return 0
+}
+
+# True when local /debug_ramdisk is clean/private and every isolated zygote
+# already carries the private bridge for the current Magisk tmpfs superblock.
+debug_ramdisk_bridge_ok() {
+  [ -x "$BB" ] || return 1
+  _g_sbk_dev=$(magisk_tmpfs_dev)
+  [ -n "$_g_sbk_dev" ] || return 1
+  debug_ramdisk_self_ok || return 1
+  [ -S "$MAGISKTMP/.magisk/device/socket" ] || return 1
+  for _g_sbk_p in $(isolated_zygote_pids); do
+    zygote_bridge_valid "$_g_sbk_p" "$_g_sbk_dev" || return 1
+  done
+  return 0
+}
+
+# Idempotently install/refresh the private root tmpfs bind in every isolated
+# zygote namespace. Sets _g_sbr_total/_g_sbr_ok/_g_sbr_changed/_g_sbr_why.
+install_debug_ramdisk_bridge() {
+  _g_sbr_total=0; _g_sbr_ok=0; _g_sbr_changed=0; _g_sbr_why=""
+  [ -x "$BB" ] || { _g_sbr_why="busybox-missing"; return 1; }
+  _g_sbr_dev=$(magisk_tmpfs_dev)
+  [ -n "$_g_sbr_dev" ] || { _g_sbr_why="local-magisk-tmpfs-not-private"; return 1; }
+  [ -S "$MAGISKTMP/.magisk/device/socket" ] || { _g_sbr_why="local-magisk-socket-missing"; return 1; }
+  debug_ramdisk_self_ok || { _g_sbr_why="local-debug-ramdisk-not-clean"; return 1; }
+  system_bin_mirror_shared || { _g_sbr_why="system-bin-mirror-not-shared"; return 1; }
+  cleanup_bridge_artifacts || { _g_sbr_why="stale-bridge-cleanup-failed"; return 1; }
+  _g_sbr_pids=$(isolated_zygote_pids)
+  [ -n "$_g_sbr_pids" ] || return 0
+  _g_sbr_need=0
+  for _g_sbr_p in $_g_sbr_pids; do
+    _g_sbr_total=$((_g_sbr_total + 1))
+    zygote_bridge_valid "$_g_sbr_p" "$_g_sbr_dev" || _g_sbr_need=1
+  done
+  if [ "$_g_sbr_need" = 0 ]; then
+    _g_sbr_ok=$_g_sbr_total
+    return 0
+  fi
+  mkdir "$BRIDGE_DIR" 2>/dev/null || { _g_sbr_why="bridge-dir-create-failed"; return 1; }
+  chmod 0755 "$BRIDGE_DIR" 2>/dev/null || true
+  if ! "$BB" mount --bind "$MAGISKTMP" "$BRIDGE_DIR" 2>/dev/null; then
+    cleanup_bridge_artifacts
+    _g_sbr_why="bridge-bind-failed"
+    return 1
+  fi
+  for _g_sbr_p in $_g_sbr_pids; do
+    if zygote_bridge_valid "$_g_sbr_p" "$_g_sbr_dev"; then
+      _g_sbr_ok=$((_g_sbr_ok + 1))
+      continue
+    fi
+    _g_sbr_visible=0
+    _g_sbr_wait=0
+    while [ "$_g_sbr_wait" -lt 20 ]; do
+      if bridge_mount_in_pid "$_g_sbr_p" "$_g_sbr_dev"; then
+        _g_sbr_visible=1
+        break
+      fi
+      sleep 0.05 2>/dev/null || sleep 1
+      _g_sbr_wait=$((_g_sbr_wait + 1))
+    done
+    if [ "$_g_sbr_visible" != 1 ]; then
+      _g_sbr_why="bridge-not-visible-in-zygote-$_g_sbr_p"
+      continue
+    fi
+    # Remove any leaked child mounts beneath /debug_ramdisk first.
+    _g_sbr_loop=0
+    while [ "$_g_sbr_loop" -lt 16 ]; do
+      _g_sbr_child=$("$BB" awk -v m="$MAGISKTMP" '
+        index($5, m "/") == 1 {
+          if (length($5) > max) { max = length($5); line = $5 }
+        }
+        END { if (line != "") print line }
+      ' "/proc/$_g_sbr_p/mountinfo" 2>/dev/null)
+      [ -n "$_g_sbr_child" ] || break
+      "$BB" nsenter -t "$_g_sbr_p" -m -- "$BB" umount -l "$_g_sbr_child" 2>/dev/null || break
+      _g_sbr_loop=$((_g_sbr_loop + 1))
+    done
+    # Drop stale or shared topmost tmpfs layers, preserving the base mount.
+    _g_sbr_loop=0
+    while [ "$_g_sbr_loop" -lt 8 ]; do
+      _g_sbr_topfs=$("$BB" awk -v m="$MAGISKTMP" '
+        $5 == m {
+          n++
+          id[n] = $1; par[n] = $2; sep = 0
+          for (i = 7; i <= NF; i++) if ($i == "-") { sep = i; break }
+          fst[n] = (sep > 0 ? $(sep + 1) : "")
+        }
+        END {
+          if (n == 0) exit
+          for (i = 1; i <= n; i++) haschild[par[i]] = 1
+          top = 0
+          for (i = 1; i <= n; i++) if (!haschild[id[i]]) top = i
+          if (top) print fst[top]
+        }
+      ' "/proc/$_g_sbr_p/mountinfo" 2>/dev/null)
+      [ "$_g_sbr_topfs" = tmpfs ] || break
+      "$BB" nsenter -t "$_g_sbr_p" -m -- "$BB" umount -l "$MAGISKTMP" 2>/dev/null || break
+      _g_sbr_loop=$((_g_sbr_loop + 1))
+    done
+    if "$BB" nsenter -t "$_g_sbr_p" -m -- "$BB" mount --bind "$BRIDGE_DIR" "$MAGISKTMP" 2>/dev/null; then
+      "$BB" nsenter -t "$_g_sbr_p" -m -- "$BB" mount --make-private "$MAGISKTMP" 2>/dev/null || true
+      _g_sbr_changed=$((_g_sbr_changed + 1))
+    fi
+    if zygote_bridge_valid "$_g_sbr_p" "$_g_sbr_dev"; then
+      _g_sbr_ok=$((_g_sbr_ok + 1))
+    else
+      [ -n "$_g_sbr_why" ] || _g_sbr_why="zygote-$_g_sbr_p-not-configured"
+    fi
+  done
+  if ! cleanup_bridge_artifacts; then
+    [ -n "$_g_sbr_why" ] || _g_sbr_why="bridge-cleanup-failed"
+    return 1
+  fi
+  _g_sbr_pids=$(isolated_zygote_pids)
+  _g_sbr_total=0
+  _g_sbr_final=0
+  for _g_sbr_p in $_g_sbr_pids; do
+    _g_sbr_total=$((_g_sbr_total + 1))
+    zygote_bridge_valid "$_g_sbr_p" "$_g_sbr_dev" && _g_sbr_final=$((_g_sbr_final + 1))
+  done
+  _g_sbr_ok=$_g_sbr_final
+  if [ "$_g_sbr_final" != "$_g_sbr_total" ]; then
+    [ -n "$_g_sbr_why" ] || _g_sbr_why="final-zygote-validation-failed"
+    return 1
+  fi
   return 0
 }
 
@@ -516,6 +861,61 @@ run_mount_maintenance() {
   fi
   if mounted_tmpfs_at "$MAGISKTMP" && ! debug_ramdisk_privacy_ok; then
     log "WARNING: /debug_ramdisk privacy check failed ($_g_dp_why)"
+  fi
+  return 0
+}
+
+# Keep the /debug_ramdisk bridge healthy. The fast path only inspects mount
+# tables; an install is attempted when a zygote is missing/restarted or the
+# Magisk tmpfs superblock changes. Failed attempts and repeated warnings are
+# throttled unless the zygote/device topology changed.
+bridge_maintenance() {
+  _g_bm_force=${1:-0}
+  stage_active && return 0
+  [ -x "$BB" ] || return 0
+  [ -n "$(magiskd_pid)" ] || return 0
+  [ -S "$MAGISKTMP/.magisk/device/socket" ] || return 0
+  if debug_ramdisk_bridge_ok; then
+    if [ "$bridge_state" != ok ]; then
+      log "debug_ramdisk bridge healthy"
+    fi
+    bridge_state=ok
+    bridge_fail_reason=""
+    bridge_next_try=0
+    return 0
+  fi
+  # The bridge needs the shared /system/bin mirror to propagate its helper
+  # mount into zygote namespaces. Before the mirror exists, wait quietly for it
+  # instead of recording a failed install and throttling the first real try.
+  system_bin_mirror_shared || return 0
+  _g_bm_sig="dev=$(magisk_tmpfs_dev)"
+  for _g_bm_z in $(isolated_zygote_pids); do
+    _g_bm_sig="$_g_bm_sig ${_g_bm_z}:$(readlink "/proc/$_g_bm_z/ns/mnt" 2>/dev/null)"
+  done
+  _g_bm_now=$(date +%s)
+  if [ "$_g_bm_force" != 1 ] && [ "$_g_bm_sig" = "$bridge_topology_sig" ] \
+      && [ "$_g_bm_now" -lt "$bridge_next_try" ]; then
+    return 0
+  fi
+  if install_debug_ramdisk_bridge; then
+    log "debug_ramdisk bridge ready (zygotes=$_g_sbr_ok/$_g_sbr_total changed=$_g_sbr_changed) $_g_bm_sig"
+    bridge_state=ok
+    bridge_fail_reason=""
+    bridge_next_try=0
+    bridge_topology_sig=$_g_bm_sig
+    bridge_last_log=$_g_bm_now
+  else
+    _g_bm_reason="${_g_sbr_why:-unknown}:$_g_sbr_ok/$_g_sbr_total"
+    if [ "$bridge_state" != fail ] || [ "$bridge_fail_reason" != "$_g_bm_reason" ] \
+        || [ "$_g_bm_sig" != "$bridge_topology_sig" ] \
+        || [ $((_g_bm_now - bridge_last_log)) -ge 300 ]; then
+      log "WARNING: debug_ramdisk bridge incomplete ($_g_bm_reason changed=$_g_sbr_changed) $_g_bm_sig"
+      bridge_last_log=$_g_bm_now
+    fi
+    bridge_state=fail
+    bridge_fail_reason=$_g_bm_reason
+    bridge_topology_sig=$_g_bm_sig
+    bridge_next_try=$((_g_bm_now + 60))
   fi
   return 0
 }
@@ -781,6 +1181,11 @@ daemon_fail=0
 magisk_next_try=0
 magisk_restarts=0
 magisk_disabled=0
+bridge_state=""
+bridge_fail_reason=""
+bridge_last_log=0
+bridge_next_try=0
+bridge_topology_sig=""
 
 # Pre-1.27 sessions wrote an inline /data/local/tmp/rootbeer_daemon_guard.sh.
 # An in-place app upgrade leaves that process running; two supervisors would
@@ -795,6 +1200,7 @@ rm -f /data/local/tmp/rootbeer_daemon_guard.sh 2>/dev/null
 # Clean any mount leak from an earlier session before the first probe. Skipped
 # automatically if a post-fs-data stage marker is still fresh.
 run_mount_maintenance
+bridge_maintenance 1
 
 # Seed the Allow rows first: app_su_ok asks su as the Magisk manager's UID,
 # and an armed-without-session guard has no row yet. Otherwise this probe waits
@@ -847,6 +1253,7 @@ while [ "$(date +%s)" -lt "$END" ]; do
         if [ "$magisk_restarts" -le "$MAX_MAGISK_RESTARTS" ] && start_magiskd; then
           log "magiskd restarted ($magisk_restarts/$MAX_MAGISK_RESTARTS)"
           mirror_last_try=0
+          bridge_maintenance 1
         else
           magisk_next_try=$((now + 300))
           if [ "$magisk_restarts" -ge "$MAX_MAGISK_RESTARTS" ]; then
@@ -872,7 +1279,7 @@ while [ "$(date +%s)" -lt "$END" ]; do
           magisk_next_try=0
           magisk_restarts=$((magisk_restarts + 1))
           if [ "$magisk_restarts" -le "$MAX_MAGISK_RESTARTS" ] && start_magiskd; then
-            :
+            bridge_maintenance 1
           else
             magisk_next_try=$(( $(date +%s) + 300 ))
             log "wedged magiskd did not restart"
@@ -901,6 +1308,7 @@ while [ "$(date +%s)" -lt "$END" ]; do
           if mirror_ok; then
             log "su mirror healthy and propagated"
             if app_su_ok; then ensure_tmp_su; fi
+            bridge_maintenance 1
           else
             log "su mirror rebuilt but health/propagation check failed"
           fi
@@ -909,6 +1317,10 @@ while [ "$(date +%s)" -lt "$END" ]; do
         fi
       fi
     fi
+
+    # Runs every tick (not only tick%5) so a new or restarted zygote gets the
+    # bridge on the next guard pass. Healthy checks are read-only and quiet.
+    bridge_maintenance 0
 
     if [ $((tick % 16)) -eq 1 ] && [ -n "$(magiskd_pid)" ]; then
       if seed_policies; then

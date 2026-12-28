@@ -1,7 +1,7 @@
 {
   "tree": {
     "text_files_scanned": 34,
-    "text_bytes_scanned": 2053890,
+    "text_bytes_scanned": 2125343,
     "text_hits": [],
     "payload_trees": {
       "quest3": {
@@ -14,13 +14,13 @@
           "cranberry_payload.sh": "5edf9a3fa5dbcc8d83ae5bbefbbc37ea7d9f1ff33ffb12f9876f8539125f9e8a",
           "filterprobe2": "343771e9a7429ce899b42a13d004155a143fc460fdcccaeffcfca0a144013b82",
           "fixdir": "7bd0b0ec1bcb0e2605a232a550c6991a2ca484e1b0610a88933e732f2d52066c",
-          "guard.sh": "ba4517753de9cdc169163d6bb38738dc9d2ca63d921474e0c42262895f79e934",
+          "guard.sh": "7d4292bb9f056f2c07adda22e37ceaabfdfec5d1442f4498e5606c355d940765",
           "HorizonX-Magisk.apk": "5f5e8550bc963484c02f899219289b11c6beec4d5e19c6815c1145c91339c218",
           "librootbeer_su.so": "cbf45960c2087c48b8e612e9bdec15fef161efa536d42be0eb57f1f0ab9dc04c",
           "rb_daemon": "aa0235f228ecdd48d743d0f32bdd1d23567f865a11e6d9846c11d1887a23e3f9",
           "rb_su": "9e43f3e238aebfd4c802a1ad57488a9d3fda839a3964d7507a77dd0fa1f35a5c",
-          "session.sh": "78c28f5131877b0296b3f0bf6078ddee04859f88f1de54bcda12b450065228a4",
-          "singularity_magisk.sh": "b7c4bb687b80f4f3568185dcdf8014b4c2c10552255b5d6f15f761b72afed34d",
+          "session.sh": "bdcd228a996bba9a39c0783fce0027192f8b487ce7c236efee0bed05cbe70eea",
+          "singularity_magisk.sh": "d474e23d3bda828ecd0e3dc1522daf2920325340d43e589903595a083f19e2d2",
           "submount": "699d02403ebe0fe36e0367292fd87bd056cce9a4dc99b5037e77db4d83bfebf1"
         }
       },
@@ -34,13 +34,13 @@
           "cranberry_payload.sh": "5edf9a3fa5dbcc8d83ae5bbefbbc37ea7d9f1ff33ffb12f9876f8539125f9e8a",
           "filterprobe2": "343771e9a7429ce899b42a13d004155a143fc460fdcccaeffcfca0a144013b82",
           "fixdir": "7bd0b0ec1bcb0e2605a232a550c6991a2ca484e1b0610a88933e732f2d52066c",
-          "guard.sh": "ba4517753de9cdc169163d6bb38738dc9d2ca63d921474e0c42262895f79e934",
+          "guard.sh": "7d4292bb9f056f2c07adda22e37ceaabfdfec5d1442f4498e5606c355d940765",
           "HorizonX-Magisk.apk": "5f5e8550bc963484c02f899219289b11c6beec4d5e19c6815c1145c91339c218",
           "librootbeer_su.so": "cbf45960c2087c48b8e612e9bdec15fef161efa536d42be0eb57f1f0ab9dc04c",
           "rb_daemon": "aa0235f228ecdd48d743d0f32bdd1d23567f865a11e6d9846c11d1887a23e3f9",
           "rb_su": "9e43f3e238aebfd4c802a1ad57488a9d3fda839a3964d7507a77dd0fa1f35a5c",
-          "session.sh": "78c28f5131877b0296b3f0bf6078ddee04859f88f1de54bcda12b450065228a4",
-          "singularity_magisk.sh": "b7c4bb687b80f4f3568185dcdf8014b4c2c10552255b5d6f15f761b72afed34d",
+          "session.sh": "bdcd228a996bba9a39c0783fce0027192f8b487ce7c236efee0bed05cbe70eea",
+          "singularity_magisk.sh": "d474e23d3bda828ecd0e3dc1522daf2920325340d43e589903595a083f19e2d2",
           "submount": "699d02403ebe0fe36e0367292fd87bd056cce9a4dc99b5037e77db4d83bfebf1"
         }
       }
@@ -94,13 +94,13 @@
           "cranberry_payload.sh": "5edf9a3fa5dbcc8d83ae5bbefbbc37ea7d9f1ff33ffb12f9876f8539125f9e8a",
           "filterprobe2": "343771e9a7429ce899b42a13d004155a143fc460fdcccaeffcfca0a144013b82",
           "fixdir": "7bd0b0ec1bcb0e2605a232a550c6991a2ca484e1b0610a88933e732f2d52066c",
-          "guard.sh": "ba4517753de9cdc169163d6bb38738dc9d2ca63d921474e0c42262895f79e934",
+          "guard.sh": "7d4292bb9f056f2c07adda22e37ceaabfdfec5d1442f4498e5606c355d940765",
           "HorizonX-Magisk.apk": "5f5e8550bc963484c02f899219289b11c6beec4d5e19c6815c1145c91339c218",
           "librootbeer_su.so": "cbf45960c2087c48b8e612e9bdec15fef161efa536d42be0eb57f1f0ab9dc04c",
           "rb_daemon": "aa0235f228ecdd48d743d0f32bdd1d23567f865a11e6d9846c11d1887a23e3f9",
           "rb_su": "9e43f3e238aebfd4c802a1ad57488a9d3fda839a3964d7507a77dd0fa1f35a5c",
-          "session.sh": "78c28f5131877b0296b3f0bf6078ddee04859f88f1de54bcda12b450065228a4",
-          "singularity_magisk.sh": "b7c4bb687b80f4f3568185dcdf8014b4c2c10552255b5d6f15f761b72afed34d",
+          "session.sh": "bdcd228a996bba9a39c0783fce0027192f8b487ce7c236efee0bed05cbe70eea",
+          "singularity_magisk.sh": "d474e23d3bda828ecd0e3dc1522daf2920325340d43e589903595a083f19e2d2",
           "submount": "699d02403ebe0fe36e0367292fd87bd056cce9a4dc99b5037e77db4d83bfebf1"
         }
       },
@@ -629,13 +629,13 @@
           "cranberry_payload.sh": "5edf9a3fa5dbcc8d83ae5bbefbbc37ea7d9f1ff33ffb12f9876f8539125f9e8a",
           "filterprobe2": "343771e9a7429ce899b42a13d004155a143fc460fdcccaeffcfca0a144013b82",
           "fixdir": "7bd0b0ec1bcb0e2605a232a550c6991a2ca484e1b0610a88933e732f2d52066c",
-          "guard.sh": "ba4517753de9cdc169163d6bb38738dc9d2ca63d921474e0c42262895f79e934",
+          "guard.sh": "7d4292bb9f056f2c07adda22e37ceaabfdfec5d1442f4498e5606c355d940765",
           "HorizonX-Magisk.apk": "5f5e8550bc963484c02f899219289b11c6beec4d5e19c6815c1145c91339c218",
           "librootbeer_su.so": "cbf45960c2087c48b8e612e9bdec15fef161efa536d42be0eb57f1f0ab9dc04c",
           "rb_daemon": "aa0235f228ecdd48d743d0f32bdd1d23567f865a11e6d9846c11d1887a23e3f9",
           "rb_su": "9e43f3e238aebfd4c802a1ad57488a9d3fda839a3964d7507a77dd0fa1f35a5c",
-          "session.sh": "78c28f5131877b0296b3f0bf6078ddee04859f88f1de54bcda12b450065228a4",
-          "singularity_magisk.sh": "b7c4bb687b80f4f3568185dcdf8014b4c2c10552255b5d6f15f761b72afed34d",
+          "session.sh": "bdcd228a996bba9a39c0783fce0027192f8b487ce7c236efee0bed05cbe70eea",
+          "singularity_magisk.sh": "d474e23d3bda828ecd0e3dc1522daf2920325340d43e589903595a083f19e2d2",
           "submount": "699d02403ebe0fe36e0367292fd87bd056cce9a4dc99b5037e77db4d83bfebf1"
         }
       },

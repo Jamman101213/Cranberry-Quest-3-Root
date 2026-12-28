@@ -905,7 +905,9 @@ sha256sum $P
     }
     $sessionLog = Get-Between $stateOut '===SESSION_LOG_BEGIN===' '===SESSION_LOG_END==='
     foreach ($needle in @('SESSION_DONE', 'app_uid_su=0', 'app_uid_su_rc=0', 'root_backend=magisk',
-                          'FINAL_ENFORCE=Permissive raw=0')) {
+                          'debug_ramdisk_bridge=ok', 'debug_ramdisk_privacy=ok',
+                          'zygote_socket=yes', 'zygote_app_su_mount_master=0',
+                          'zygote_app_su_mount_master_rc=0', 'FINAL_ENFORCE=Permissive raw=0')) {
         if ($sessionLog -notmatch [regex]::Escape($needle)) {
             throw "session.log is missing '$needle'. Tail:`n" + (($sessionLog -split "`n" | Select-Object -Last 25) -join "`n")
         }
@@ -923,7 +925,7 @@ sha256sum $P
     Write-Host "  manager versionCode=$mgrVcode versionName=$mgrVname uid=$appUid sha256=$mgrHash"
     Write-Host "  app-UID su ($appUid): $($appSu.Trim())"
     Write-Host '  rootbeer_result: payload_rc=0 root_backend=magisk manager=com.horizonx.magisk enforce_final=0'
-    Write-Host '  session.log: SESSION_DONE app_uid_su=0 app_uid_su_rc=0 FINAL_ENFORCE=Permissive raw=0'
+    Write-Host '  session.log: SESSION_DONE app_uid_su=0 app_uid_su_rc=0 debug_ramdisk_bridge=ok debug_ramdisk_privacy=ok zygote_socket=yes zygote_app_su_mount_master=0 zygote_app_su_mount_master_rc=0 FINAL_ENFORCE=Permissive raw=0'
     Complete-Phase 'verify'
 
     Start-Phase

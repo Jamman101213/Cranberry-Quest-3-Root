@@ -40,6 +40,10 @@ Important:
   installed, so the manager always matches this package.
 - In HorizonX Magisk, the Superuser screen has a REFRESH button at the top of
   the list to reload installed apps without restarting the manager.
+- The runtime repairs Magisk daemon-socket visibility inside isolated zygote
+  and app mount namespaces with private, non-persistent binds, so the
+  Superuser and Modules screens work after the manager starts. The host checks
+  the bridge, app-namespace su, and Permissive SELinux before reporting success.
 - No separate ADB installation is needed. The package includes
   platform-tools\adb.exe with its Microsoft Windows DLLs, upstream NOTICE.txt
   and source.properties. ROOT.bat uses the bundled copy first, then falls

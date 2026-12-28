@@ -309,6 +309,16 @@ mounted_tmpfs_at() {
   awk -v m="$1" '$2 == m && $3 == "tmpfs" { f=1 } END { exit !f }' /proc/mounts 2>/dev/null
 }
 
+# BusyBox awk is the known-good implementation on this build; fall back to
+# the system awk only before BusyBox has been extracted.
+bb_awk() {
+  if [ -x "$BB" ]; then
+    "$BB" awk "$@"
+  else
+    awk "$@"
+  fi
+}
+
 debug_ramdisk_mountinfo_line() {
   "$BB" awk -v m="$MAGISKTMP" '
     $5 == m || index($5, m "/") == 1 {
@@ -470,30 +480,115 @@ make_debug_ramdisk_private() {
   "$BB" mount --make-private "$MAGISKTMP" 2>/dev/null
 }
 
-# True when a namespace's mountinfo still shows a real Magisk leak at
-# /debug_ramdisk: either a tmpfs at the path or any child mount beneath it.
-# A leftover bind of the empty base directory is harmless and excluded.
-debug_ramdisk_leak_in() {
-  "$BB" awk -v m="$MAGISKTMP" '
+# Print the major:minor device of the topmost Magisk tmpfs at $MAGISKTMP in
+# this namespace, but only when it is a private root tmpfs named "magisk".
+# The topmost mount is the one with no child mount at the same mountpoint in
+# the parent chain; mount IDs are not monotonic with stacking order.
+magisk_tmpfs_dev() {
+  bb_awk -v m="$MAGISKTMP" '
+    $5 == m {
+      n++
+      id[n] = $1; par[n] = $2; dev[n] = $3; root[n] = $4
+      sep = 0; shared = 0
+      for (i = 7; i <= NF; i++) {
+        if ($i == "-") { sep = i; break }
+        if ($i ~ /^(shared|master):/) shared = 1
+      }
+      fst[n] = (sep > 0 ? $(sep + 1) : "")
+      src[n] = (sep > 0 ? $(sep + 2) : "")
+      sh[n] = shared
+    }
+    END {
+      if (n == 0) exit
+      for (i = 1; i <= n; i++) haschild[par[i]] = 1
+      top = 0
+      for (i = 1; i <= n; i++) if (!haschild[id[i]]) top = i
+      if (top && !sh[top] && root[top] == "/" && fst[top] == "tmpfs" && src[top] == "magisk") print dev[top]
+    }
+  ' /proc/self/mountinfo 2>/dev/null
+}
+
+# True when this namespace has exactly one private tmpfs at /debug_ramdisk
+# (the live Magisk tmpfs), no child mounts beneath it, and no shared mount at
+# or below the path.
+debug_ramdisk_self_ok() {
+  bb_awk -v m="$MAGISKTMP" '
     $5 == m || index($5, m "/") == 1 {
       if (index($5, m "/") == 1) bad = 1
+      sep = 0; shared = 0
       for (i = 7; i <= NF; i++) {
-        if ($i == "-") {
-          if ($(i + 1) == "tmpfs") bad = 1
-          break
+        if ($i == "-") { sep = i; break }
+        if ($i ~ /^(shared|master):/) shared = 1
+      }
+      if (shared) any_shared = 1
+      if ($5 == m) {
+        n++
+        id[n] = $1; par[n] = $2; root[n] = $4
+        fst = (sep > 0 ? $(sep + 1) : "")
+        fst[n] = fst
+        if (fst == "tmpfs") {
+          ntmp++
+          if (sep <= 0 || root[n] != "/" || $(sep + 2) != "magisk") bad = 1
         }
       }
     }
-    END { exit bad ? 0 : 1 }
+    END {
+      if (n == 0) exit 1
+      for (i = 1; i <= n; i++) haschild[par[i]] = 1
+      top = 0
+      for (i = 1; i <= n; i++) if (!haschild[id[i]]) top = i
+      exit (top && !bad && !any_shared && ntmp == 1 && fst[top] == "tmpfs") ? 0 : 1
+    }
+  ' /proc/self/mountinfo 2>/dev/null
+}
+
+# True when a namespace's mountinfo still shows a real Magisk leak at
+# /debug_ramdisk: any child mount beneath it, a shared/master tmpfs at the
+# path, or a tmpfs that is not the current private root Magisk tmpfs
+# superblock. A bare bind of the empty base directory is harmless and
+# excluded. Intentional private bridge binds of the current Magisk tmpfs in
+# zygote/app namespaces are accepted (stacked identical private binds of the
+# same superblock expose nothing extra; self and zygotes still require one).
+debug_ramdisk_leak_in() {
+  _lt_dev=$(magisk_tmpfs_dev)
+  bb_awk -v m="$MAGISKTMP" -v wantdev="$_lt_dev" '
+    $5 == m || index($5, m "/") == 1 {
+      if (index($5, m "/") == 1) { bad = 1; next }
+      sep = 0; shared = 0
+      for (i = 7; i <= NF; i++) {
+        if ($i == "-") { sep = i; break }
+        if ($i ~ /^(shared|master):/) shared = 1
+      }
+      fst = (sep > 0 ? $(sep + 1) : "")
+      src = (sep > 0 ? $(sep + 2) : "")
+      if (fst == "tmpfs") {
+        ntmp++
+        if (shared) bad = 1
+        if (wantdev == "" || $3 != wantdev) bad = 1
+        if ($4 != "/" || src != "magisk") bad = 1
+      }
+      n++
+      id[n] = $1; par[n] = $2; fst[n] = fst
+    }
+    END {
+      if (n > 0) {
+        for (i = 1; i <= n; i++) haschild[par[i]] = 1
+        top = 0
+        for (i = 1; i <= n; i++) if (!haschild[id[i]]) top = i
+        if (ntmp > 0 && (!top || fst[top] != "tmpfs")) bad = 1
+      }
+      exit bad ? 0 : 1
+    }
   ' "$1" 2>/dev/null
 }
 
-# Remove real leaks (a tmpfs at /debug_ramdisk or any mount beneath it) from
-# other namespaces. Bare propagated copies of the empty base directory are
-# harmless and deliberately left alone. Important: unmounting a /debug_ramdisk
-# mount in a peer namespace where the root mount is shared with us also
-# propagates to our own /debug_ramdisk mount, so only call this when this
-# namespace has no /debug_ramdisk mount that must survive.
+# Remove real leaks (shared/unexpected tmpfs at /debug_ramdisk or any mount
+# beneath it) from other namespaces. Bare propagated copies of the empty base
+# directory and the intentional private root tmpfs bind in a zygote/app
+# namespace are harmless and deliberately left alone. Important: unmounting a
+# /debug_ramdisk mount in a peer namespace where the root mount is shared with
+# us also propagates to our own /debug_ramdisk mount, so only call this when
+# this namespace has no /debug_ramdisk mount that must survive.
 sweep_debug_ramdisk_copies() {
   [ -x "$BB" ] || return 1
   _dc_self=$(readlink /proc/self/ns/mnt 2>/dev/null) || return 1
@@ -640,36 +735,19 @@ teardown_debug_ramdisk_all() {
   return 0
 }
 
-# True only when the topmost /debug_ramdisk mount here is a private tmpfs,
-# every mount at/below it is private, and no other mount namespace sees a
-# tmpfs at that path or any child mount beneath it.
+# True only when the topmost /debug_ramdisk mount here is a private tmpfs
+# with no child mounts/shared mounts, and every other namespace has only the
+# underlying base directory, a bare empty bind, or the intentional private
+# root tmpfs bind of the same Magisk superblock in zygote/app namespaces.
 debug_ramdisk_privacy_ok() {
   [ -x "$BB" ] || return 1
   _dp_why=""
-  _dp_ok=$("$BB" awk -v m="$MAGISKTMP" '
-    $5 == m || index($5, m "/") == 1 {
-      shared = 0; sep = 0
-      for (i = 7; i <= NF; i++) {
-        if ($i == "-") { sep = i; break }
-        if ($i ~ /^(shared|master):/) shared = 1
-      }
-      if (shared) any_shared = 1
-      if ($5 == m) {
-        id = $1 + 0
-        if (!found || id > maxid) {
-          found = 1; maxid = id
-          topfs = (sep > 0 ? $(sep + 1) : "")
-        }
-      }
-    }
-    END { print (found && !any_shared && topfs == "tmpfs") ? 1 : 0 }
-  ' /proc/self/mountinfo 2>/dev/null)
-  if [ "$_dp_ok" != 1 ]; then
+  if ! debug_ramdisk_self_ok; then
     _dp_why="self-top-not-private-tmpfs-or-shared-mount"
     return 1
   fi
   _dp_self=$(readlink /proc/self/ns/mnt 2>/dev/null) || return 1
-  _dp_files=$("$BB" awk -v m="$MAGISKTMP" '
+  _dp_files=$(bb_awk -v m="$MAGISKTMP" '
     $2 == m || index($2, m "/") == 1 { print FILENAME }
   ' /proc/[0-9]*/mounts 2>/dev/null | sort -u)
   for _dp_f in $_dp_files; do

@@ -91,6 +91,15 @@ profiles:
   target package itself) are force-uninstalled before the bundled APK is always
   installed. `com.jamman.devicesafety` is explicitly excluded and is never
   uninstalled.
+- The runtime bridges `/debug_ramdisk` into isolated zygote and app mount
+  namespaces with a private bind of the live Magisk tmpfs, never a shared or
+  persistent mount. App processes forked from zygote can then open Magisk's
+  daemon socket, so the manager's Superuser and Modules tabs stay enabled and
+  app-UID `su --mount-master` works. The temporary helper mount under
+  `/system/bin` is removed after each bridge installation, leaving only the
+  private per-zygote binds. The host requires `debug_ramdisk_bridge=ok`,
+  `debug_ramdisk_privacy=ok`, `zygote_socket=yes`, and
+  `zygote_app_su_mount_master=0` with `_rc=0` in `session.log`.
 - The Superuser screen has a `REFRESH` button at the top of the app list to
   reload installed apps without restarting the manager. The manager also retries
   root-shell setup when the initial probe times out or is denied, instead of
