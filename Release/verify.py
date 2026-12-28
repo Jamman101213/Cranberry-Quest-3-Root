@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the hardened release tree and compiled aarch64 binary.
+"""Verify the hardened dual-target release tree and compiled aarch64 binaries.
 
 The script is intentionally self-contained and uses no literal tokens from the
 upstream advisory: all search patterns are assembled from numeric character
@@ -18,8 +18,6 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-BINARY = ROOT / "out" / "wq7x_run"
-PAYLOAD_DIR = ROOT / "payload"
 REPORT_DEFAULT = ROOT / "out" / "verification-report.json"
 
 SKIP_DIRS = {"target", "__pycache__", ".git"}
@@ -69,12 +67,61 @@ EXPECTED_HOST_SNIPPETS = (
     "$ReleaseDir = Split-Path -Parent $PSScriptRoot",
     "Join-Path $ReleaseDir 'payload'",
     "Join-Path $ReleaseDir 'out/wq7x_run'",
+    "Join-Path $ReleaseDir 'quest3s/payload'",
+    "Join-Path $ReleaseDir 'quest3s/out/wq7x_run'",
     "Comm: wq7x_kprobe",
     "./wq7x_kprobe",
     "./wq7x_run",
     "'wq7x_kprobe'",
     "'wq7x_run'",
+    "function Resolve-DeviceProfile",
+    "Read-Host",
+    "$DeviceProfile.ExploitArgs",
+    "$DeviceProfile.AppendSlide",
+    "'-s', $candidate, 'shell', 'getprop ro.product.device'",
 )
+
+TARGETS = (
+    {
+        "key": "quest3",
+        "label": "Quest 3",
+        "codename": "eureka",
+        "binary_rel": "out/wq7x_run",
+        "binary": ROOT / "out" / "wq7x_run",
+        "payload_rel": "payload",
+        "payload_dir": ROOT / "payload",
+        "sha256": "ed7e56f8928691ae8f89f9a7a037bc4071b51725e641394f66070bb1c59ceeec",
+        "profile_tokens": (
+            "Key = 'quest3'",
+            "Label = 'Quest 3'",
+            "Codename = 'eureka'",
+            "Build = '53145330044500520'",
+            "StaticCtype = [uint64][Convert]::ToUInt64('ffffffc009ee1d38', 16)",
+            "ExploitArgs = '1600 600 100 30000 200 20000 5000 100000 200 1 auto auto 1 1 8 1 5'",
+            "AppendSlide = $false",
+        ),
+    },
+    {
+        "key": "quest3s",
+        "label": "Quest 3S",
+        "codename": "panther",
+        "binary_rel": "quest3s/out/wq7x_run",
+        "binary": ROOT / "quest3s" / "out" / "wq7x_run",
+        "payload_rel": "quest3s/payload",
+        "payload_dir": ROOT / "quest3s" / "payload",
+        "sha256": "c683693822cb29bf92e47e58ceee91f08a2b578dce29b9479cbcfe80b506fb7b",
+        "profile_tokens": (
+            "Key = 'quest3s'",
+            "Label = 'Quest 3S'",
+            "Codename = 'panther'",
+            "Build = '4183210031400610'",
+            "StaticCtype = [uint64][Convert]::ToUInt64('ffffffc009edf178', 16)",
+            "ExploitArgs = '16000 600 100 30000 200 20000 5000 100000 200 1 auto auto 1 1 64 1 5'",
+            "AppendSlide = $true",
+        ),
+    },
+)
+
 SENSITIVE_TOKENS = (
     b"BOOT_ID actual=",
     b"KASLR_LOGCAT",
@@ -105,11 +152,9 @@ SENSITIVE_TOKENS = (
 MARKER_BASE = 0x4B51_3758_0000_0000
 KERNEL_HIGH_BYTES = bytes((0xC0, 0xFF, 0xFF, 0xFF))
 
-CHECKS: list[dict[str, object]] = []
 
-
-def check(name: str, ok: bool, detail: object = "") -> bool:
-    CHECKS.append({"name": name, "ok": bool(ok), "detail": str(detail)})
+def check(checks: list[dict[str, object]], name: str, ok: bool, detail: object = "") -> bool:
+    checks.append({"name": name, "ok": bool(ok), "detail": str(detail)})
     return bool(ok)
 
 
@@ -167,25 +212,28 @@ def text_scan():
     return files, total_bytes, hits
 
 
-def payload_scan():
+def payload_scan(payload_dir: Path):
     files = 0
     hits: list[dict[str, object]] = []
     present = set()
-    for path in sorted(PAYLOAD_DIR.iterdir()):
-        if not path.is_file():
-            continue
-        present.add(path.name)
-        files += 1
-        raw = path.read_bytes()
-        for label, matched in (
-            ("full_id", bool(FULL_BYTES_RE.search(raw) or FULL_BYTES_RE.search(raw.lower()))),
-            ("advisory_number", bool(NUMBER_BYTES_RE.search(raw))),
-            ("marker_bytes", MARKER_BYTES in raw),
-            ("marker_hex_ascii", bool(re.search(MARKER_HEX.encode(), raw, re.IGNORECASE))),
-        ):
-            if matched:
-                hits.append({"file": path.name, "kind": label})
-    return files, present, hits
+    hashes: dict[str, str] = {}
+    if payload_dir.is_dir():
+        for path in sorted(payload_dir.iterdir()):
+            if not path.is_file():
+                continue
+            present.add(path.name)
+            files += 1
+            raw = path.read_bytes()
+            hashes[path.name] = hashlib.sha256(raw).hexdigest()
+            for label, matched in (
+                ("full_id", bool(FULL_BYTES_RE.search(raw) or FULL_BYTES_RE.search(raw.lower()))),
+                ("advisory_number", bool(NUMBER_BYTES_RE.search(raw))),
+                ("marker_bytes", MARKER_BYTES in raw),
+                ("marker_hex_ascii", bool(re.search(MARKER_HEX.encode(), raw, re.IGNORECASE))),
+            ):
+                if matched:
+                    hits.append({"file": path.name, "kind": label})
+    return files, present, hits, hashes
 
 
 def binary_raw_checks(raw: bytes):
@@ -391,112 +439,130 @@ def table_dispatch_evidence(instructions, fdes, table_va: int):
     return evidence
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--report", default=str(REPORT_DEFAULT),
-                    help="path for the JSON verification report")
-    args = ap.parse_args()
+def profile_anchors_ok(host_text: str, tokens: tuple[str, ...], max_span: int = 1200):
+    start = host_text.find(tokens[0])
+    if start < 0:
+        return False, f"missing anchor: {tokens[0]}"
+    pos = start
+    for token in tokens:
+        idx = host_text.find(token, pos)
+        if idx < 0:
+            return False, f"missing or out-of-order anchor: {token}"
+        pos = idx + len(token)
+    span = pos - start
+    if span > max_span:
+        return False, f"profile anchors span {span} chars (expected <= {max_span})"
+    return True, f"{len(tokens)} ordered anchors within {span} chars"
 
-    report: dict[str, object] = {}
 
-    # --- authored text and payload assets ---------------------------------
-    text_files, text_bytes, text_hits = text_scan()
-    payload_files, present_assets, payload_hits = payload_scan()
-    report["tree"] = {
-        "text_files_scanned": text_files,
-        "text_bytes_scanned": text_bytes,
-        "text_hits": text_hits,
-        "payload_files_scanned": payload_files,
-        "payload_hits": payload_hits,
-        "missing_assets": sorted(REQUIRED_ASSETS - present_assets),
+def verify_target(spec: dict[str, object], host_text: str, payload_result):
+    checks: list[dict[str, object]] = []
+    payload_files, present_assets, payload_hits, payload_hashes = payload_result
+    report: dict[str, object] = {
+        "label": spec["label"],
+        "codename": spec["codename"],
+        "binary_path": spec["binary_rel"],
+        "payload_dir": spec["payload_rel"],
+        "binary": None,
     }
-    check("required_payload_assets_present", not (REQUIRED_ASSETS - present_assets),
-          sorted(REQUIRED_ASSETS - present_assets))
-    check("authored_text_clean", not text_hits,
-          f"{len(text_hits)} hit(s) across {text_files} text files")
-    check("payload_assets_clean_of_full_identifiers", not payload_hits,
+
+    # --- payload assets ------------------------------------------------------
+    missing_assets = sorted(REQUIRED_ASSETS - present_assets)
+    report["payload"] = {
+        "files_scanned": payload_files,
+        "hits": payload_hits,
+        "missing_assets": missing_assets,
+        "hashes": payload_hashes,
+    }
+    check(checks, "required_payload_assets_present", not missing_assets, missing_assets)
+    check(checks, "payload_assets_clean_of_full_identifiers", not payload_hits,
           f"{len(payload_hits)} hit(s) across {payload_files} payload files")
-
     for name, expected in EXPECTED_ASSET_HASHES.items():
-        p = PAYLOAD_DIR / name
-        actual = sha256_file(p) if p.exists() else ""
-        check(f"payload_hash_{name}", actual == expected, actual or "missing")
+        actual = payload_hashes.get(name, "")
+        check(checks, f"payload_hash_{name}", actual == expected, actual or "missing")
 
-    host_path = ROOT / "host" / "cranberry_oneclick.ps1"
-    host_ok = host_path.exists()
-    host_text = host_path.read_text(encoding="utf-8-sig") if host_ok else ""
-    missing_host = [s for s in EXPECTED_HOST_SNIPPETS if s not in host_text]
-    check("host_script_present", host_ok, "host/cranberry_oneclick.ps1")
-    check("host_script_uses_release_paths_and_names", not missing_host, missing_host)
+    # --- host profile --------------------------------------------------------
+    profile_ok, profile_detail = profile_anchors_ok(host_text, spec["profile_tokens"])
+    check(checks, "host_profile_anchors", profile_ok, profile_detail)
 
     # --- compiled executable -------------------------------------------------
-    if not BINARY.exists():
-        check("binary_present", False, str(BINARY))
-        print("FAIL: compiled binary missing:", BINARY)
-        return 1
-    raw = BINARY.read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
-    report["binary"] = {"path": "out/wq7x_run", "bytes": len(raw), "sha256": digest}
-    report["raw_scan"] = binary_raw_checks(raw)
+    binary = Path(spec["binary"])
+    if not binary.exists():
+        check(checks, "binary_present", False, spec["binary_rel"])
+        report["checks"] = checks
+        failed = [c for c in checks if not c["ok"]]
+        report["summary"] = {
+            "total": len(checks),
+            "passed": len(checks) - len(failed),
+            "failed": len(failed),
+            "status": "fail" if failed else "pass",
+        }
+        return report, False
 
-    info = parse_elf_info(BINARY)
+    raw = binary.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    report["binary"] = {"path": spec["binary_rel"], "bytes": len(raw), "sha256": digest}
+    report["raw_scan"] = binary_raw_checks(raw)
+    check(checks, "binary_sha256_pinned", digest == spec["sha256"],
+          f"{digest} (expected {spec['sha256']})")
+
+    info = parse_elf_info(binary)
     section_names = list(info["section_names"])
     sections = {s["name"]: s for s in info["sections"]}
     segments = info["segments"]
     seg_types = [s["type"] for s in segments]
     has_debug = [n for n in section_names if n.startswith(".debug")]
-    check("elf_aarch64_executable",
+    report["sections"] = [n for n in section_names if n]
+    check(checks, "elf_aarch64_executable",
           info["elf_class"] == "ELFCLASS64" and info["elf_data"] == "ELFDATA2LSB"
           and info["e_type"] == "ET_EXEC" and info["e_machine"] == "EM_AARCH64",
           f"{info['elf_class']} {info['elf_data']} {info['e_type']} {info['e_machine']}")
-    check("elf_static_no_interpreter",
+    check(checks, "elf_static_no_interpreter",
           "PT_INTERP" not in seg_types and "PT_DYNAMIC" not in seg_types
           and "PT_NOTE" not in seg_types,
           seg_types)
-    check("elf_gcc_hardening_segments",
+    check(checks, "elf_gcc_hardening_segments",
           "PT_GNU_RELRO" in seg_types
           and any(s["type"] == "PT_GNU_STACK" for s in segments)
           and all((s["flags"] & 1) == 0 for s in segments if s["type"] == "PT_GNU_STACK"),
           [s for s in segments if s["type"] in ("PT_GNU_STACK", "PT_GNU_RELRO")])
-    check("elf_no_symbol_or_debug_sections",
+    check(checks, "elf_no_symbol_or_debug_sections",
           not info["has_symtab"] and not has_debug
           and all(n not in sections for n in (".symtab", ".strtab", ".comment")),
           has_debug)
-    check("elf_no_comment_producer_string",
+    check(checks, "elf_no_comment_producer_string",
           not report["raw_scan"]["producer_markers"],
           report["raw_scan"]["producer_markers"])
-    check("elf_entry_inside_text",
+    check(checks, "elf_entry_inside_text",
           int(info["text_addr"]) <= int(info["entry"]) < int(info["text_addr"]) + int(info["text_size"]),
           hex(int(info["entry"])))
-    check("text_and_rodata_sections_present",
+    check(checks, "text_and_rodata_sections_present",
           ".text" in sections and ".rodata" in sections and ".eh_frame" in sections
           and ".eh_frame_hdr" in sections,
           [n for n in (".text", ".rodata", ".eh_frame", ".eh_frame_hdr") if n in sections])
-    check("elf_no_machine_code_traps_for_analysis",
-          True, "no anti-disassembly instructions injected deliberately")
 
     raw_scan = report["raw_scan"]
-    check("no_advisory_prefix_in_binary", raw_scan["advisory_prefix_ci"] == 0,
+    check(checks, "no_advisory_prefix_in_binary", raw_scan["advisory_prefix_ci"] == 0,
           raw_scan["advisory_prefix_ci"])
-    check("no_advisory_number_in_binary", raw_scan["advisory_number"] == 0,
+    check(checks, "no_advisory_number_in_binary", raw_scan["advisory_number"] == 0,
           raw_scan["advisory_number"])
-    check("no_full_identifier_in_binary", raw_scan["full_id_ci"] == 0,
+    check(checks, "no_full_identifier_in_binary", raw_scan["full_id_ci"] == 0,
           raw_scan["full_id_ci"])
-    check("no_marker_bytes_or_hex_in_binary",
+    check(checks, "no_marker_bytes_or_hex_in_binary",
           raw_scan["marker_bytes"] == 0 and raw_scan["marker_hex_ascii"] == 0,
           f"bytes={raw_scan['marker_bytes']} hex={raw_scan['marker_hex_ascii']}")
-    check("no_neutral_marker_base_in_binary",
+    check(checks, "no_neutral_marker_base_in_binary",
           raw_scan["marker_base_le"] == 0 and raw_scan["marker_base_be"] == 0,
           f"le={raw_scan['marker_base_le']} be={raw_scan['marker_base_be']}")
-    check("no_kernel_high_constants_in_binary",
+    check(checks, "no_kernel_high_constants_in_binary",
           raw_scan["kernel_high_dword"] == 0 and not raw_scan["sensitive_token_hits"],
           {"kernel_dword": raw_scan["kernel_high_dword"],
            "tokens": raw_scan["sensitive_token_hits"]})
-    check("no_build_home_or_repo_paths_in_binary",
+    check(checks, "no_build_home_or_repo_paths_in_binary",
           not any(raw_scan["path_probes"].values()),
           raw_scan["path_probes"])
 
-    # --- disassembly and dispatch evidence ----------------------------------
+    # --- disassembly and dispatch evidence -----------------------------------
     fdes, instructions, bad_ranges = disassemble_functions(info)
     mnemonics = Counter(i.mnemonic for i in instructions)
     cond_branches = sum(v for k, v in mnemonics.items() if k.startswith("b."))
@@ -522,8 +588,8 @@ def main() -> int:
         "nop": mnemonics.get("nop", 0),
     }
     report["disassembly"] = counts
-    check("eh_frame_function_ranges_decode_cleanly", not bad_ranges, bad_ranges)
-    check("disassembly_volume_sane",
+    check(checks, "eh_frame_function_ranges_decode_cleanly", not bad_ranges, bad_ranges)
+    check(checks, "disassembly_volume_sane",
           counts["functions_from_eh_frame"] >= 500 and counts["instructions"] >= 50_000,
           {k: counts[k] for k in ("functions_from_eh_frame", "instructions")})
 
@@ -535,9 +601,9 @@ def main() -> int:
          "entries": [hex(x) for x in r["entries"]]}
         for r in runs
     ]
-    check("vm_handler_table_27_entries", len(vm_tables) == 1,
+    check(checks, "vm_handler_table_27_entries", len(vm_tables) == 1,
           [hex(r["address"]) for r in vm_tables])
-    check("state_handler_table_9_entries", len(state_tables) == 1,
+    check(checks, "state_handler_table_9_entries", len(state_tables) == 1,
           [hex(r["address"]) for r in state_tables])
 
     dispatch = {}
@@ -550,61 +616,192 @@ def main() -> int:
     report["dispatch_evidence"] = dispatch
     vm_ev = dispatch.get("vm_handler_table", [])
     state_ev = dispatch.get("state_machine_table", [])
-    check("vm_table_dispatch_evidence_found", bool(vm_ev),
+    check(checks, "vm_table_dispatch_evidence_found", bool(vm_ev),
           [{k: e[k] for k in ("xref", "table_load", "dispatch")} for e in vm_ev])
-    check("state_table_dispatch_evidence_found", bool(state_ev),
+    check(checks, "state_table_dispatch_evidence_found", bool(state_ev),
           [{k: e[k] for k in ("xref", "table_load", "dispatch")} for e in state_ev])
-    check("vm_decoder_has_jump_table_branch",
+    check(checks, "vm_decoder_has_jump_table_branch",
           any(len(e.get("jump_table_branches", [])) >= 1 for e in vm_ev),
           [b["address"] for e in vm_ev for b in e.get("jump_table_branches", [])])
-    check("indirect_control_flow_present",
+    check(checks, "indirect_control_flow_present",
           counts["blr"] >= 200 and counts["br"] >= 20 and counts["conditional_branches"] >= 2000,
           {k: counts[k] for k in ("blr", "br", "conditional_branches")})
-    check("counter_timer_and_trap_instructions_present",
+    check(checks, "counter_timer_and_trap_instructions_present",
           counts["mrs"] >= 50 and counts["brk"] >= 10,
           {k: counts[k] for k in ("mrs", "brk")})
 
-    failed = [c for c in CHECKS if not c["ok"]]
-    report["checks"] = CHECKS
+    failed = [c for c in checks if not c["ok"]]
+    report["checks"] = checks
     report["summary"] = {
-        "total": len(CHECKS),
-        "passed": len(CHECKS) - len(failed),
+        "total": len(checks),
+        "passed": len(checks) - len(failed),
         "failed": len(failed),
         "status": "pass" if not failed else "fail",
+    }
+    return report, not failed
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--report", default=str(REPORT_DEFAULT),
+                    help="path for the JSON verification report")
+    args = ap.parse_args()
+
+    shared_checks: list[dict[str, object]] = []
+    report: dict[str, object] = {}
+
+    # --- authored text and payload trees -------------------------------------
+    text_files, text_bytes, text_hits = text_scan()
+    payload_results = {}
+    payload_trees = {}
+    for spec in TARGETS:
+        result = payload_scan(Path(spec["payload_dir"]))
+        payload_results[spec["key"]] = result
+        files, _present, hits, hashes = result
+        missing = sorted(REQUIRED_ASSETS - _present)
+        payload_trees[spec["key"]] = {
+            "path": spec["payload_rel"],
+            "files_scanned": files,
+            "hits": hits,
+            "missing_assets": missing,
+            "hashes": hashes,
+        }
+
+    keys = [spec["key"] for spec in TARGETS]
+    all_names = sorted(set().union(*(payload_results[k][3].keys() for k in keys)))
+    mismatches = []
+    for name in all_names:
+        values = {k: payload_results[k][3].get(name) for k in keys}
+        if len(set(values.values())) != 1:
+            mismatches.append({"file": name, "hashes": values})
+    identical_trees = not mismatches
+    payload_match_detail = (
+        mismatches if mismatches
+        else f"{len(all_names)} files byte-identical across {', '.join(keys)}"
+    )
+
+    report["tree"] = {
+        "text_files_scanned": text_files,
+        "text_bytes_scanned": text_bytes,
+        "text_hits": text_hits,
+        "payload_trees": payload_trees,
+        "payload_tree_mismatches": mismatches,
+    }
+    check(shared_checks, "authored_text_clean", not text_hits,
+          f"{len(text_hits)} hit(s) across {text_files} text files")
+    check(shared_checks, "payload_trees_byte_identical", identical_trees, payload_match_detail)
+
+    host_rel = "host/cranberry_oneclick.ps1"
+    host_path = ROOT / host_rel
+    host_ok = host_path.exists()
+    host_text = host_path.read_text(encoding="utf-8-sig") if host_ok else ""
+    missing_host = [s for s in EXPECTED_HOST_SNIPPETS if s not in host_text]
+    report["host"] = {
+        "path": host_rel,
+        "present": host_ok,
+        "missing_snippets": missing_host,
+    }
+    check(shared_checks, "host_script_present", host_ok, host_rel)
+    check(shared_checks, "host_script_uses_release_paths_and_names", not missing_host,
+          missing_host)
+
+    # --- per-target payload, host profile, and executable checks -------------
+    target_reports = {}
+    all_targets_ok = True
+    for spec in TARGETS:
+        target_report, target_ok = verify_target(
+            spec, host_text, payload_results[spec["key"]])
+        target_reports[spec["key"]] = target_report
+        all_targets_ok = all_targets_ok and target_ok
+
+    shared_failed = [c for c in shared_checks if not c["ok"]]
+    target_failed = [
+        (key, c)
+        for key, target_report in target_reports.items()
+        for c in target_report["checks"] if not c["ok"]
+    ]
+    total_checks = len(shared_checks) + sum(
+        len(target_report["checks"]) for target_report in target_reports.values())
+    passed_checks = (
+        sum(1 for c in shared_checks if c["ok"])
+        + sum(1 for target_report in target_reports.values()
+              for c in target_report["checks"] if c["ok"])
+    )
+    failed_count = total_checks - passed_checks
+
+    report["shared_checks"] = shared_checks
+    report["targets"] = target_reports
+    report["summary"] = {
+        "total": total_checks,
+        "passed": passed_checks,
+        "failed": failed_count,
+        "status": "pass" if failed_count == 0 else "fail",
+        "shared": {
+            "total": len(shared_checks),
+            "passed": len(shared_checks) - len(shared_failed),
+            "failed": len(shared_failed),
+        },
+        "targets": {
+            key: target_report["summary"]
+            for key, target_report in target_reports.items()
+        },
     }
 
     report_path = Path(args.report)
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
-    print("Hardened release verification")
-    print(f"  binary: {BINARY}")
-    print(f"  size: {len(raw)} bytes  sha256: {digest}")
-    print(f"  sections: {', '.join(n for n in section_names if n)}")
+    print("Hardened dual-target release verification")
     print(f"  authored text files scanned: {text_files} ({text_bytes} bytes); hits: {len(text_hits)}")
-    print(f"  payload files scanned: {payload_files}; full-ID/number/marker hits: {len(payload_hits)}")
-    print(f"  advisory-prefix hits in binary: {raw_scan['advisory_prefix_ci']}; "
-          f"number hits: {raw_scan['advisory_number']}; marker hits: {raw_scan['marker_bytes']}")
-    print(f"  sensitive static tokens: {raw_scan['sensitive_token_hits']}; "
-          f"kernel-high dword hits: {raw_scan['kernel_high_dword']}")
-    print(f"  path probes: {raw_scan['path_probes']}")
-    print(f"  EH-frame functions: {counts['functions_from_eh_frame']}; "
-          f"instructions: {counts['instructions']}")
-    print(f"  control flow: bl={counts['bl']} blr={counts['blr']} b={counts['b']} "
-          f"br={counts['br']} ret={counts['ret']} conditional={counts['conditional_branches']} "
-          f"mrs={counts['mrs']} brk={counts['brk']}")
-    for name, evs in dispatch.items():
-        for e in evs:
-            print(f"  {name}: table={e['table']} xref={e['xref']} "
-                  f"load={e['table_load']} ({e['table_load_asm']}) "
-                  f"dispatch={e['dispatch']} ({e['dispatch_asm']})")
-            for jb in e.get("jump_table_branches", []):
-                print(f"    jump-table branch {jb['address']}: {jb['asm']}")
-    print(f"  checks: {len(CHECKS) - len(failed)}/{len(CHECKS)} passed")
-    for item in failed:
-        print(f"  FAIL {item['name']}: {item['detail']}")
+    print(f"  payload trees byte-identical: {identical_trees}")
+    for spec in TARGETS:
+        key = spec["key"]
+        target_report = target_reports[key]
+        payload = target_report["payload"]
+        print(f"[{spec['label']} / {spec['codename']}]")
+        print(f"  payload: {spec['payload_rel']} ({payload['files_scanned']} files); "
+              f"full-ID/number/marker hits: {len(payload['hits'])}")
+        binary_report = target_report.get("binary")
+        if binary_report:
+            raw_scan = target_report["raw_scan"]
+            counts = target_report["disassembly"]
+            dispatch = target_report["dispatch_evidence"]
+            print(f"  binary: {spec['binary_rel']} ({binary_report['bytes']} bytes) "
+                  f"sha256: {binary_report['sha256']} (pinned)")
+            print(f"  sections: {', '.join(target_report['sections'])}")
+            print(f"  advisory-prefix hits in binary: {raw_scan['advisory_prefix_ci']}; "
+                  f"number hits: {raw_scan['advisory_number']}; "
+                  f"marker hits: {raw_scan['marker_bytes']}")
+            print(f"  sensitive static tokens: {raw_scan['sensitive_token_hits']}; "
+                  f"kernel-high dword hits: {raw_scan['kernel_high_dword']}")
+            print(f"  path probes: {raw_scan['path_probes']}")
+            print(f"  EH-frame functions: {counts['functions_from_eh_frame']}; "
+                  f"instructions: {counts['instructions']}")
+            print(f"  control flow: bl={counts['bl']} blr={counts['blr']} b={counts['b']} "
+                  f"br={counts['br']} ret={counts['ret']} "
+                  f"conditional={counts['conditional_branches']} "
+                  f"mrs={counts['mrs']} brk={counts['brk']}")
+            for name, evs in dispatch.items():
+                for e in evs:
+                    print(f"  {name}: table={e['table']} xref={e['xref']} "
+                          f"load={e['table_load']} ({e['table_load_asm']}) "
+                          f"dispatch={e['dispatch']} ({e['dispatch_asm']})")
+                    for jb in e.get("jump_table_branches", []):
+                        print(f"    jump-table branch {jb['address']}: {jb['asm']}")
+        summary = target_report["summary"]
+        print(f"  checks: {summary['passed']}/{summary['total']} passed")
+        for item in target_report["checks"]:
+            if not item["ok"]:
+                print(f"  FAIL {item['name']}: {item['detail']}")
+
+    print("Shared checks:")
+    for item in shared_checks:
+        if not item["ok"]:
+            print(f"  FAIL {item['name']}: {item['detail']}")
+    print(f"  shared checks: {len(shared_checks) - len(shared_failed)}/{len(shared_checks)} passed")
+    print(f"  overall checks: {passed_checks}/{total_checks} passed")
     print(f"  report: {report_path}")
-    return 0 if not failed else 1
+    return 0 if failed_count == 0 and all_targets_ok else 1
 
 
 if __name__ == "__main__":

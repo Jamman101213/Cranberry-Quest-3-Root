@@ -1,0 +1,7 @@
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld.exe"
+rustflags = [
+    "-C", "linker-flavor=ld.lld",
+    "-C", "link-arg=--gc-sections",
+    "-C", "link-arg=--icf=all",
+]

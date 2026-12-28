@@ -1,14 +1,18 @@
 ﻿<#
 .SYNOPSIS
-  One-click Cranberry root for a Meta Quest 3 on the verified build.
+  One-click Cranberry root for a Meta Quest 3 or Quest 3S on the verified
+  builds.
 
 .DESCRIPTION
-  Pushes the hardened exploit and cleaned runtime payload from this Release
-  directory,
-  leaks the KASLR slide with one tracepoint-filter probe, runs the exploit, and
-  waits for the on-device HorizonX Magisk payload and root session to finish.
-  Existing Magisk manager packages are force-uninstalled before the bundled
-  HorizonX Magisk manager (com.horizonx.magisk) is installed.
+  Auto-detects the headset profile from ro.product.device plus the kernel and
+  build, then pushes the matching hardened exploit and cleaned runtime payload
+  from this Release directory. If detection is inconclusive or mismatched, the
+  script asks which headset to root and still refuses any kernel/build/codename
+  that does not match the selected profile. It leaks the KASLR slide with one
+  tracepoint-filter probe, runs the exploit, and waits for the on-device
+  HorizonX Magisk payload and root session to finish. Existing Magisk manager
+  packages are force-uninstalled before the bundled HorizonX Magisk manager
+  (com.horizonx.magisk) is installed.
 
   The run is runtime-only: it writes to /data, /data/local/tmp, /data/adb and
   tmpfs only. No partition is formatted, flashed, remounted or written. SELinux
@@ -25,16 +29,18 @@
   multi-file pull.
 
 .PARAMETER Serial
-  ADB serial. Defaults to $env:ANDROID_SERIAL, then to adb's single Quest 3.
+  ADB serial. Defaults to $env:ANDROID_SERIAL, then to adb's single supported
+  Quest 3 (eureka) or Quest 3S (panther).
 
 .PARAMETER PayloadDir
   Directory containing the runtime payload assets (the cleaned scripts and
-  the device helper binaries). Defaults to payload/ next to this Release
-  directory.
+  the device helper binaries). Defaults to payload/ for Quest 3 or
+  quest3s/payload/ for Quest 3S next to this Release directory.
 
 .PARAMETER ExploitPath
   Local path of the compiled aarch64 exploit binary. Defaults to out/wq7x_run
-  next to this Release directory.
+  for Quest 3 or quest3s/out/wq7x_run for Quest 3S next to this Release
+  directory.
 #>
 [CmdletBinding()]
 param(
@@ -66,14 +72,31 @@ $ExploitRetryDelayMs = 1500
 
 $ReleaseDir = Split-Path -Parent $PSScriptRoot
 $Tmp = '/data/local/tmp'
-$DeviceBuild = '53145330044500520'
 $DeviceKernel = '5.10.252-ge3ce31dc3774'
-$StaticCtype = [Convert]::ToUInt64('ffffffc009ee1d38', 16)
 $MaxSlide = [Convert]::ToUInt64('3f0000000000', 16)
 $SlideAlign = [uint64]0x200000
 $HelperSha256 = '343771e9a7429ce899b42a13d004155a143fc460fdcccaeffcfca0a144013b82'
 $ApkSha256 = '5f5e8550bc963484c02f899219289b11c6beec4d5e19c6815c1145c91339c218'
-$ExploitArgs = '1600 600 100 30000 200 20000 5000 100000 200 1 auto auto 1 1 8 1 5'
+$DeviceProfiles = @(
+    [pscustomobject]@{
+        Key = 'quest3'
+        Label = 'Quest 3'
+        Codename = 'eureka'
+        Build = '53145330044500520'
+        StaticCtype = [uint64][Convert]::ToUInt64('ffffffc009ee1d38', 16)
+        ExploitArgs = '1600 600 100 30000 200 20000 5000 100000 200 1 auto auto 1 1 8 1 5'
+        AppendSlide = $false
+    },
+    [pscustomobject]@{
+        Key = 'quest3s'
+        Label = 'Quest 3S'
+        Codename = 'panther'
+        Build = '4183210031400610'
+        StaticCtype = [uint64][Convert]::ToUInt64('ffffffc009edf178', 16)
+        ExploitArgs = '16000 600 100 30000 200 20000 5000 100000 200 1 auto auto 1 1 64 1 5'
+        AppendSlide = $true
+    }
+)
 
 # Lightweight phase timing, printed with the final proof.
 $script:Total = [Diagnostics.Stopwatch]::StartNew()
@@ -140,12 +163,20 @@ function Resolve-AdbSerial {
         }
         if ($serials.Count -eq 1) { return $serials[0] }
         if ($serials.Count -gt 1) {
+            $known = @()
             foreach ($candidate in $serials) {
                 $codename = (Invoke-Adb -Arguments @('-s', $candidate, 'shell', 'getprop ro.product.device') -AllowFailure).Trim()
-                if ($codename -eq 'eureka') { return $candidate }
+                foreach ($deviceProfile in $DeviceProfiles) {
+                    if ($codename -eq $deviceProfile.Codename) {
+                        $known += $candidate
+                        break
+                    }
+                }
             }
-            throw ("Multiple ADB devices are online. Pass -Serial <serial>; the Quest 3 is the " +
-                "'eureka' device. Found: " + ($serials -join ', '))
+            if ($known.Count -eq 1) { return $known[0] }
+            throw ("Multiple ADB devices are online. Pass -Serial <serial>; the supported " +
+                "headsets are Quest 3 ('eureka') and Quest 3S ('panther'). Found: " +
+                ($serials -join ', '))
         }
         if ($states.Count -gt 0) { $lastSeen = ($states -join ', ') }
         if ($attempt -lt $HostRetryCount) {
@@ -157,6 +188,30 @@ function Resolve-AdbSerial {
         throw "No online ADB device (saw: $lastSeen). Authorize USB debugging or reconnect Wireless debugging, then retry."
     }
     throw 'No ADB device is online. Connect USB, enable Wireless debugging, then retry.'
+}
+
+function Resolve-DeviceProfile([string]$Device, [string]$Kernel, [string]$Build) {
+    $exact = @($DeviceProfiles | Where-Object {
+        $_.Codename -eq $Device -and $DeviceKernel -eq $Kernel -and $_.Build -eq $Build
+    })
+    if ($exact.Count -eq 1) {
+        Write-Host ("  Auto-detected {0} ({1}) - kernel {2} build {3}" -f $exact[0].Label, $exact[0].Codename, $Kernel, $Build)
+        return $exact[0]
+    }
+    Write-Host ("  Headset auto-detection was inconclusive or mismatched (device='{0}', kernel='{1}', build='{2}')." -f $Device, $Kernel, $Build) -ForegroundColor Yellow
+    Write-Host '    1) Quest 3  (eureka)  build 53145330044500520'
+    Write-Host '    2) Quest 3S (panther) build 4183210031400610'
+    for ($ask = 0; $ask -lt 3; $ask++) {
+        Write-Host 'Select the headset to root (enter 1 for Quest 3 or 2 for Quest 3S):'
+        $choice = Read-Host
+        if ($null -eq $choice -or -not $choice.Trim()) { break }
+        switch -Regex ($choice.Trim().ToLowerInvariant()) {
+            '^(1|q3|quest ?3|eureka)$' { return $DeviceProfiles[0] }
+            '^(2|q3s|quest ?3s|panther)$' { return $DeviceProfiles[1] }
+            default { Write-Host "  Invalid selection '$choice'. Enter 1 for Quest 3 or 2 for Quest 3S." -ForegroundColor Yellow }
+        }
+    }
+    throw 'No valid headset selection was entered. Reconnect the headset or pass -Serial and retry.'
 }
 
 function Invoke-Adb {
@@ -422,18 +477,19 @@ echo PROCS_END
     $bootId = Get-Marked $pre 'BOOT_ID'
     if (-not $bootId) { throw 'Could not read the boot id through ADB.' }
     $device = Get-Marked $pre 'DEVICE'
-    if ($device -ne 'eureka') {
-        throw "Cranberry is Quest 3 (eureka) only; this headset reports '$device'."
-    }
     $kernel = Get-Marked $pre 'KERNEL'
-    if ($kernel -ne $DeviceKernel) {
-        throw "Cranberry is calibrated for $DeviceKernel only; this headset runs '$kernel'. Refusing to guess addresses."
-    }
     $build = Get-Marked $pre 'BUILD'
-    if ($build -ne $DeviceBuild) {
-        throw "Cranberry requires build $DeviceBuild; this headset is on '$build'. Refusing to guess addresses."
+    $DeviceProfile = Resolve-DeviceProfile $device $kernel $build
+    if ($device -ne $DeviceProfile.Codename) {
+        throw "Selected profile $($DeviceProfile.Label) requires device '$($DeviceProfile.Codename)'; this headset reports '$device'. Refusing to guess addresses."
     }
-    Write-Host "  Quest 3 - kernel $kernel - build $build - boot $bootId"
+    if ($kernel -ne $DeviceKernel) {
+        throw "Selected profile $($DeviceProfile.Label) is calibrated for $DeviceKernel only; this headset runs '$kernel'. Refusing to guess addresses."
+    }
+    if ($build -ne $DeviceProfile.Build) {
+        throw "Selected profile $($DeviceProfile.Label) requires build $($DeviceProfile.Build); this headset is on '$build'. Refusing to guess addresses."
+    }
+    Write-Host "  $($DeviceProfile.Label) ($($DeviceProfile.Codename)) - kernel $kernel - build $build - boot $bootId"
 
     $shellIdentity = Get-Marked $pre 'SHELL_ID'
     $suId = Get-Marked $pre 'SU_ID'
@@ -474,12 +530,18 @@ echo PROCS_END
     }
     Complete-Phase 'precheck'
 
-    if (-not $PayloadDir) { $PayloadDir = Join-Path $ReleaseDir 'payload' }
+    if (-not $PayloadDir) {
+        if ($DeviceProfile.Key -eq 'quest3s') { $PayloadDir = Join-Path $ReleaseDir 'quest3s/payload' }
+        else { $PayloadDir = Join-Path $ReleaseDir 'payload' }
+    }
     $PayloadDir = [IO.Path]::GetFullPath($PayloadDir)
     if (-not (Test-Path -LiteralPath $PayloadDir)) {
         throw "Runtime payload directory not found: $PayloadDir. Pass -PayloadDir explicitly."
     }
-    if (-not $ExploitPath) { $ExploitPath = Join-Path $ReleaseDir 'out/wq7x_run' }
+    if (-not $ExploitPath) {
+        if ($DeviceProfile.Key -eq 'quest3s') { $ExploitPath = Join-Path $ReleaseDir 'quest3s/out/wq7x_run' }
+        else { $ExploitPath = Join-Path $ReleaseDir 'out/wq7x_run' }
+    }
     $ExploitPath = [IO.Path]::GetFullPath($ExploitPath)
     if (-not (Test-Path -LiteralPath $ExploitPath)) {
         throw "Exploit binary not found: $ExploitPath. Build it first with build.ps1 or pass -ExploitPath explicitly."
@@ -638,10 +700,11 @@ logcat -b kernel -d -t 512
             'no fresh WARN was produced. Reboot the headset before retrying.')
     }
     $x28 = [uint64]$after.X28
-    if ($x28 -le $StaticCtype) {
-        throw "Fresh WARN x28 $(Hex $x28) is below static _ctype $(Hex $StaticCtype). Reboot before retrying."
+    $profileStaticCtype = [uint64]$DeviceProfile.StaticCtype
+    if ($x28 -le $profileStaticCtype) {
+        throw "Fresh WARN x28 $(Hex $x28) is below static _ctype $(Hex $profileStaticCtype). Reboot before retrying."
     }
-    $slide = [uint64]($x28 - $StaticCtype)
+    $slide = [uint64]($x28 - $profileStaticCtype)
     if (($slide % $SlideAlign) -ne 0) {
         throw "The slide is not 2 MiB aligned: $(Hex $slide). Reboot before retrying."
     }
@@ -649,7 +712,7 @@ logcat -b kernel -d -t 512
         throw "The slide is not plausible: $(Hex $slide). Reboot before retrying."
     }
     Write-Host "  fresh WARN at $($after.Stamp) blocks=$($after.Blocks) x28=$(Hex $x28) slide=$(Hex $slide)"
-    Write-Host "  static _ctype=$(Hex $StaticCtype)"
+    Write-Host "  static _ctype=$(Hex $profileStaticCtype)"
     Complete-Phase 'probe'
 
     Start-Phase
@@ -673,7 +736,11 @@ sleep 2
 timeout 900 sh -c 'while ! grep -q CRANBERRY_PAYLOAD_DONE cranberry_exploit.log 2>/dev/null && ! grep -q EXPLOIT_RC cranberry_exploit.log 2>/dev/null; do sleep 0.2; done'
 cat cranberry_exploit.log
 '@
-        $exploitCmd = $exploitCmd.Replace('__ARGS__', $ExploitArgs)
+        $exploitArgs = [string]$DeviceProfile.ExploitArgs
+        if ($DeviceProfile.AppendSlide) {
+            $exploitArgs = $exploitArgs + ' ' + ('{0:x}' -f $slide)
+        }
+        $exploitCmd = $exploitCmd.Replace('__ARGS__', $exploitArgs)
         $exploitOut = Sh $exploitCmd
         $logText = (($exploitOut -split "`n") | Where-Object { $_ -notmatch '^EXPLOIT_STARTED=' }) -join "`n"
         $payloadRc = $null

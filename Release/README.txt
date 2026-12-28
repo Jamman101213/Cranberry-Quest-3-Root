@@ -1,16 +1,26 @@
-Cranberry - Quest 3 one-click root
-==================================
+Cranberry - Quest 3 / Quest 3S one-click root
+=============================================
 
 1. Extract this folder to a short path, for example:
    Downloads\Cranberry-Quest-3-Root
-2. Connect the Quest 3 over ADB (USB or Wireless debugging). Keep the
-   headset unlocked while it connects so you can approve the USB debugging
-   prompt.
+2. Connect the Quest 3 or Quest 3S over ADB (USB or Wireless debugging).
+   Keep the headset unlocked while it connects so you can approve the USB
+   debugging prompt.
 3. Double-click ROOT.bat.
 4. Keep the window open until it reports SUCCESS or an error.
 
-Supported device: Quest 3 (eureka) on the verified build and kernel.
-The launcher refuses other builds.
+Supported devices:
+- Quest 3  (eureka):  build 53145330044500520
+- Quest 3S (panther): build 4183210031400610
+Both use kernel 5.10.252-ge3ce31dc3774. The launcher auto-detects the headset
+from its codename, kernel, and build. If detection is inconclusive or
+mismatched, it asks you to enter 1 for Quest 3 or 2 for Quest 3S. After that it
+still refuses any codename, kernel, or build that does not match the selected
+profile; it never guesses addresses for an unknown build.
+
+Quest 3 uses out\wq7x_run and payload\ next to ROOT.bat. Quest 3S uses
+quest3s\out\wq7x_run and quest3s\payload\; its exploit receives the derived
+slide as the 18th argument.
 
 Important:
 - Start from a fresh boot in the normal enforcing state. The flow allows
@@ -35,6 +45,8 @@ Important:
   and source.properties. ROOT.bat uses the bundled copy first, then falls
   back to an SDK installation or PATH.
 - Requires Windows PowerShell 5.1 or PowerShell 7.
+- The Quest 3S port is covered by the host tests and static verifier, but it
+  has not yet been runtime-tested on a physical Quest 3S headset.
 - Encryption and obfuscation are defense-in-depth only. They raise the cost
   of casual static reading but do not make the exploit binary or payload
   unrecoverable, and no claim of unbreakable obfuscation is made.

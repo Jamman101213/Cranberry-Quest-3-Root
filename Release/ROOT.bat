@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions
-title Cranberry - Quest 3 one-click root
+title Cranberry - Quest 3 / Quest 3S one-click root
 
 set "PS="
 if exist "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" set "PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"

@@ -1,14 +1,19 @@
 # Hardened Release Tree
 
 This directory is a self-contained, hardened build and run tree for the one-click
-Quest 3 flow. It keeps the original runtime behavior, CLI argument layout,
-host log contract, and payload assets, while replacing readable source structure
-with randomized identifiers, encrypted strings and configuration, a private
-bytecode VM, a flattened state machine, and authenticated runtime data.
+Quest 3 and Quest 3S flows. It keeps the original runtime behavior, CLI
+argument layout, host log contract, and payload assets, while replacing readable
+source structure with randomized identifiers, encrypted strings and
+configuration, a private bytecode VM, a flattened state machine, and
+authenticated runtime data.
+
+The Quest 3 (`eureka`) target stays in the top-level `Release/` tree, and the
+Quest 3S (`panther`) port lives in a separate `Release/quest3s/` tree with its
+own crate, payload copy, and executable. The Quest 3 executable is unchanged.
 
 All work in this tree is additive: nothing outside `Release/` is modified by
 the build or verification scripts. The upstream advisory identifier and its
-marker bytes are absent from all authored files and from the compiled binary;
+marker bytes are absent from all authored files and from the compiled binaries;
 the verifier checks for both using patterns assembled from numeric character
 codes and byte values.
 
@@ -16,57 +21,76 @@ codes and byte values.
 
 ```text
 Release/
-  Cargo.toml, Cargo.lock        pinned dependency set and release profile
-  .cargo/config.toml            aarch64 linker flags for the release build
-  build.ps1                     host tests, cross build, strip helper, verifier
-  verify.py                     ELF, disassembly, and content verifier
+  Cargo.toml, Cargo.lock        pinned Quest 3 dependency set and release profile
+  .cargo/config.toml            aarch64 linker flags for the Quest 3 release build
+  build.ps1                     builds/tests both crates, strips, pins hashes, verifies
+  verify.py                     dual-target ELF, disassembly, and content verifier
   README.md                     this document
   README.txt                    packaged quick-start for the zip root
   .gitignore                    ignores Cargo build output and Python cache
-  src/
+  src/                          Quest 3 (eureka) host-tested Rust crate
     main.rs                     module wiring and fail-closed entry point
     q7b.rs                      encrypted vault blobs, manifest keys, s! index macro
     q7k.rs                      vault open, AEAD, ML-KEM, ML-DSA, config access
     q7v.rs                      private stack VM and five bytecode programs
     q7x.rs                      flattened state machine, parsers, Linux FFI, driver
-  host/cranberry_oneclick.ps1   cleaned host workflow, defaults to this tree
+  quest3s/                      Quest 3S (panther) port, kept separate
+    Cargo.toml, Cargo.lock      pinned dependency set and release profile
+    .cargo/config.toml          aarch64 linker flags for the Quest 3S build
+    src/                        same crate structure; q7b.rs has Quest 3S data
+    payload/                    byte-identical copy of the hardened payload
+    out/wq7x_run                stripped Quest 3S aarch64 release executable
+  host/cranberry_oneclick.ps1   dual-device host workflow with auto-detection
   ROOT.bat                      packaged launcher with absolute PowerShell fallback
   platform-tools/               bundled Windows ADB runtime and its notice
-  payload/                      cleaned scripts and 8 byte-identical binary assets
-  out/wq7x_run                  stripped aarch64 release executable
-  out/verification-report.json  machine-readable verifier output
+  payload/                      cleaned Quest 3 scripts and 8 binary assets
+  out/wq7x_run                  stripped Quest 3 aarch64 release executable
+  out/verification-report.json  machine-readable verifier output for both targets
 ```
 
 ## Behavior and Safety Contract
 
-The release preserves the original workflow contract:
+The release preserves the original workflow contract for both supported
+profiles:
 
 - The run is runtime-only. The host script writes only under `/data`,
   `/data/local/tmp`, `/data/adb`, and tmpfs. It does not format, flash, remount,
   or write partitions or block devices.
-- The host script targets the verified Quest 3 (`eureka`) build and kernel,
-  refuses an unexpected device/build/kernel, requires a fresh boot in enforcing
-  mode, permits one probe and up to three exploit attempts per boot, refuses to
-  run if a previous exploit attempt is recorded for the current boot, and uses
-  a host lock so two host runs cannot race. Only clean stage-1 misses (no
-  stage-1 hit or leak, payload not started, SELinux still Enforcing) are
-  retried automatically; a stage-1 hit followed by any failure, a stage-2 or
-  payload failure, or a third miss stops the run and requires a reboot.
+- The host script auto-detects the headset from `ro.product.device`, kernel,
+  and incremental build. Quest 3 is `eureka` on build `53145330044500520`;
+  Quest 3S is `panther` on build `4183210031400610`; both profiles pin kernel
+  `5.10.252-ge3ce31dc3774` and their own `StaticCtype` value. If detection is
+  inconclusive or mismatched, the host asks interactively which headset to root
+  (1 for Quest 3, 2 for Quest 3S). After selection it still refuses any
+  codename, kernel, or build that does not match the selected profile rather
+  than guessing addresses. The Quest 3 profile uses `out/wq7x_run` and
+  `payload/`; the Quest 3S profile uses `quest3s/out/wq7x_run` and
+  `quest3s/payload/` and appends the derived slide as the exploit's 18th
+  argument.
+- Both profiles require a fresh boot in enforcing mode, permit one probe and up
+  to three exploit attempts per boot, refuse to run if a previous exploit
+  attempt is recorded for the current boot, and use a host lock so two host
+  runs cannot race. Only clean stage-1 misses (no stage-1 hit or leak, payload
+  not started, SELinux still Enforcing) are retried automatically; a stage-1
+  hit followed by any failure, a stage-2 or payload failure, or a third miss
+  stops the run and requires a reboot.
 - SELinux is expected to end `Permissive` with raw value `0`. The host verifies
   that final state from the payload bridge and never switches SELinux back to
   enforcing mode. The device safety package is left installed and untouched.
 - The on-device runtime still emits the log markers required by the host
   workflow. Those marker strings live only inside encrypted vault blobs in the
-  compiled executable, not as plaintext in source, standalone constants, or
+  compiled executables, not as plaintext in source, standalone constants, or
   printable `.rodata` strings.
 - Staged files and the installed manager APK are checked by hash.
   `filterprobe2` and the bundled `HorizonX-Magisk.apk` are pinned by SHA-256 in
   both the host script and the verifier; the host also compares remote
-  `sha256sum` output for all 13 staged files. The manager is rebranded as
-  `HorizonX Magisk` with package `com.horizonx.magisk`; existing Magisk manager
-  packages (official, forks, old Singularity builds, and the target package
-  itself) are force-uninstalled before the bundled APK is always installed.
-  `com.jamman.devicesafety` is explicitly excluded and is never uninstalled.
+  `sha256sum` output for all 13 staged files. The Quest 3S payload directory is
+  a byte-identical copy of the hardened payload used by Quest 3. The manager is
+  rebranded as `HorizonX Magisk` with package `com.horizonx.magisk`; existing
+  Magisk manager packages (official, forks, old Singularity builds, and the
+  target package itself) are force-uninstalled before the bundled APK is always
+  installed. `com.jamman.devicesafety` is explicitly excluded and is never
+  uninstalled.
 - The Superuser screen has a `REFRESH` button at the top of the app list to
   reload installed apps without restarting the manager. The manager also retries
   root-shell setup when the initial probe times out or is denied, instead of
@@ -100,47 +124,55 @@ From `Release/`:
 .\build.ps1
 ```
 
-`build.ps1` performs these steps in order:
+`build.ps1` performs these steps in order for each target:
 
-1. Runs `cargo test --locked` for the host target with no cross-compile flags.
+1. Runs `cargo test --locked` for the host target with no cross-compile flags
+   (17 tests in the Quest 3 crate, 17 in the Quest 3S crate).
 2. Adds the cross-only linker and path-remapping flags as an encoded
    `CARGO_ENCODED_RUSTFLAGS` value, then runs
    `cargo build --locked --release --target aarch64-unknown-linux-musl`.
-3. Copies `target/aarch64-unknown-linux-musl/release/wq7x_run` to `out/wq7x_run`
-   and removes the `.comment` section with `rust-objcopy.exe`.
-4. Runs `verify.py` against the final executable and writes
-   `out/verification-report.json`.
+3. Copies `target/aarch64-unknown-linux-musl/release/wq7x_run` to the target's
+   `out/wq7x_run` and removes the `.comment` section with `rust-objcopy.exe`.
+4. Compares the resulting SHA-256 against the pinned hash for that target.
+5. After both targets build, runs `verify.py` against both executables and
+   payload trees and writes `out/verification-report.json`.
 
 Useful variants:
 
 ```powershell
-.\build.ps1 -SkipVerify          # tests and cross build only
-cargo test --locked              # host unit tests (17 tests)
-python .\verify.py               # verify current out/wq7x_run (31 checks)
+.\build.ps1 -SkipVerify          # tests and cross builds only
+cargo test --locked              # Quest 3 host unit tests (17 tests)
+cargo test --manifest-path quest3s\Cargo.toml --locked  # Quest 3S tests (17)
+python .\verify.py               # verify both targets (62 checks)
 ```
 
 Current build output:
 
 ```text
-out/wq7x_run
+out/wq7x_run (Quest 3)
   size:    648,224 bytes
   sha256:  ed7e56f8928691ae8f89f9a7a037bc4071b51725e641394f66070bb1c59ceeec
   format:  ELF64 little-endian AArch64 ET_EXEC, static, stripped
+quest3s/out/wq7x_run (Quest 3S)
+  size:    648,208 bytes
+  sha256:  c683693822cb29bf92e47e58ceee91f08a2b578dce29b9479cbcfe80b506fb7b
+  format:  ELF64 little-endian AArch64 ET_EXEC, static, stripped
 ```
 
-`Cargo.toml` pins the release profile and dependency versions; `.cargo/config.toml`
-sets `rust-lld.exe` and the linker flags for the musl target. The host test
-step does not inherit the encoded cross-only flags, which keeps the MSVC host
-linker working.
+Each crate pins the release profile and dependency versions; each
+`.cargo/config.toml` sets `rust-lld.exe` and the linker flags for the musl
+target. The host test step does not inherit the encoded cross-only flags, which
+keeps the MSVC host linker working.
 
 ## Test Coverage
 
-`cargo test --locked` runs 17 host unit tests:
+`cargo test --locked` runs 17 host unit tests in each crate (34 total):
 
 - `q7k::tests` exercises vault startup, config access, format-string expansion,
   manifest signature verification and tamper rejection, AEAD rejection on wrong
   keys/AAD, ML-KEM-1024 encapsulation/decapsulation round trip, and decryption
-  of all five VM blobs.
+  of all five VM blobs. In the Quest 3S crate this also verifies its own fresh
+  ML-DSA-87 public key and signature over the Quest 3S manifest digest.
 - `q7v::tests` exercises the VM log-parser program, warning-probe parser,
   derived-address programs, cross-consistency between the two derivation
   paths, and rejection of invalid or misaligned inputs.
@@ -152,24 +184,30 @@ Tests use synthetic addresses, synthetic UUIDs, and inputs produced by the VM
 itself; no real boot ID, real static kernel layout, or device-specific fixture
 is embedded in the source.
 
-`verify.py` runs 31 checks and records the result in
+`verify.py` runs 62 checks and records the result in
 `out/verification-report.json`:
 
-- Tree and payload: required payload assets present, authored text clean,
-  payload files free of full identifier/number/marker bytes, pinned SHA-256
-  values for `filterprobe2` and `HorizonX-Magisk.apk`, and host script path
-  and naming anchors.
-- ELF: AArch64 ELF64 little-endian executable, static with no interpreter or
-  dynamic segment, RELRO and non-executable stack, no symbol table, no debug
-  sections, no `.comment`, entry point inside `.text`, and expected sections.
-- Raw executable scans: zero advisory prefix, number, or full identifier bytes;
-  zero marker bytes or marker hex; zero neutral marker base; zero sensitive
-  static tokens; zero kernel-high constant dword pattern; zero build-home,
-  registry, repository-name, or user-name path probes.
-- Disassembly and dispatch: 781 `.eh_frame` functions and 120,688 decoded
-  instructions with no undecodable ranges; 27-entry VM handler table and
-  9-entry state table; table dispatch evidence for both; a jump-table branch in
-  the VM decoder; indirect flow counts; counter/trap instruction presence.
+- Shared checks (4): authored text clean across the whole tree; payload trees
+  byte-identical across both targets; host script present; host script paths,
+  naming, selector, and prompt anchors present.
+- Per-target checks (29 for Quest 3, 29 for Quest 3S): 4 payload checks
+  (required assets present, payload files free of full identifier/number/marker
+  bytes, pinned SHA-256 values for `filterprobe2` and `HorizonX-Magisk.apk`);
+  1 host-profile anchor check (ordered codename, build, `StaticCtype`,
+  exploit-args, and slide-append settings for that profile); and 24 executable
+  checks.
+- Executable checks (24 per target): pinned binary SHA-256; ELF AArch64 ELF64
+  little-endian executable, static with no interpreter or dynamic segment,
+  RELRO and non-executable stack, no symbol table, no debug sections, no
+  `.comment`, entry point inside `.text`, and expected sections; raw scans for
+  zero advisory prefix, number, or full identifier bytes, zero marker bytes or
+  marker hex, zero neutral marker base, zero sensitive static tokens, zero
+  kernel-high constant dword pattern, and zero build-home, registry,
+  repository-name, or user-name path probes; disassembly and dispatch checks
+  for each target's 781 `.eh_frame` functions, instruction volume, 27-entry VM
+  handler table, 9-entry state table, table dispatch evidence, VM decoder
+  jump-table branch, indirect flow counts, and counter/trap instruction
+  presence.
 
 ## Runtime Staging
 
@@ -180,13 +218,23 @@ Run from a normal PowerShell prompt:
 ```
 
 `-Serial` defaults to `$env:ANDROID_SERIAL`, then to the single online ADB
-device. The host prefers the bundled `platform-tools\adb.exe` next to the
-Release directory, then falls back to `ANDROID_HOME` / `ANDROID_SDK_ROOT`
-(including the default `%LOCALAPPDATA%\Android\Sdk` location) and then to
-`PATH`; no user-specific or fixed drive path is embedded. `-PayloadDir`
-defaults to `Release/payload`; `-ExploitPath` defaults to
-`Release/out/wq7x_run`. The host script batches device interactions: initial
-checks, one `adb push --sync` for the 12 payload assets plus the exploit, one
+device. With several online devices, the host auto-selects only when exactly
+one reports a supported codename (`eureka` or `panther`); otherwise pass
+`-Serial <serial>`. The host prefers the bundled `platform-tools\adb.exe` next
+to the Release directory, then falls back to `ANDROID_HOME` /
+`ANDROID_SDK_ROOT` (including the default `%LOCALAPPDATA%\Android\Sdk` location)
+and then to `PATH`; no user-specific or fixed drive path is embedded.
+
+After the initial device checks, the host auto-detects Quest 3 (`eureka`,
+build `53145330044500520`) or Quest 3S (`panther`, build `4183210031400610`)
+only when codename, kernel, and build all match one profile. If detection is
+inconclusive or mismatched, it prompts for `1` (Quest 3) or `2` (Quest 3S);
+after selection it still refuses any codename, kernel, or build that does not
+match that profile. `-PayloadDir` defaults to `Release/payload` for Quest 3 or
+`Release/quest3s/payload` for Quest 3S; `-ExploitPath` defaults to
+`Release/out/wq7x_run` for Quest 3 or `Release/quest3s/out/wq7x_run` for
+Quest 3S. The host script batches device interactions: initial checks, one
+`adb push --sync` for the 12 payload assets plus the selected exploit, one
 probe call with kernel-log tail, up to three exploit launch/wait/log calls (one
 per attempt), one root verification call, and one multi-file pull.
 
@@ -208,7 +256,8 @@ Before the probe, and again before every exploit attempt, the host sends
 `input keyevent 223` (sleep) and polls `dumpsys power` for
 `mWakefulness=Asleep`; ADB remains online. If sleep cannot be confirmed within
 the polling window, the host prints a warning and continues. The KASLR probe
-runs once per boot. The exploit is launched up to three times on the same boot.
+runs once per boot. The exploit is launched up to three times on the same boot;
+the Quest 3S profile appends the derived slide as the 18th exploit argument.
 A miss is retried automatically only when the log is for the current boot,
 contains `RECLAIM done` with `enforce_after=1`, ends with `EXPLOIT_RC=0`, has no
 stage-1 hit/leak or stage-2/bridge/payload markers, and a follow-up device
@@ -322,6 +371,13 @@ data-encryption key, decrypts the blobs, and parses them into:
 - 5 encrypted VM bytecode programs,
 - 30 `u64` configuration values used for ports, offsets, alignment limits,
   syscall numbers, and the state-machine mask.
+
+The Quest 3 crate preserves the original manifest, key shares, public key, and
+signature. The Quest 3S crate shares the same hardened source and vault key
+shares; only the two configuration bytecode blobs `QX532` and `QX533` differ
+(encrypted with the same vault key and per-blob nonces), and its manifest is
+signed with a fresh ML-DSA-87 keypair and signature so `f3` remains a real
+verification for the Quest 3S manifest rather than a disabled check.
 
 ```rust
 fn f4() -> [u8; 32] {
@@ -634,7 +690,9 @@ Additional runtime invariants:
 
 - **Startup manifest authenticity:** before any blob is decrypted, the
   SHA-256 manifest over all seven blobs (with length and role tags) is verified
-  using ML-DSA-87. A modified blob, reordered blob, or changed manifest fails
+  using ML-DSA-87 with the public key embedded in that target's `q7b.rs`
+  (Quest 3 uses the original key; Quest 3S uses a fresh keypair/signature over
+  its own manifest). A modified blob, reordered blob, or changed manifest fails
   and `main` exits 97.
 - **Authenticated encryption:** every static blob is AES-256-GCM with a unique
   nonce and role-bound AAD; modified ciphertext fails the authentication tag.
@@ -645,8 +703,11 @@ Additional runtime invariants:
 - **Staging integrity:** the host script pins helper and APK SHA-256 values,
   checks local hashes, pushes with `--sync`, compares remote `sha256sum` for all
   staged files, and verifies the installed manager APK hash after the run.
-- **Build verification:** `verify.py` checks ELF structure, section removal,
-  marker and path absence, payload hashes, and disassembly/dispatch evidence.
+- **Build verification:** `build.ps1` pins the SHA-256 of both executables and
+  fails if either rebuilt artifact changes; `verify.py` checks both payload
+  trees (byte-identical), each target's host profile anchors, ELF structure,
+  section removal, marker and path absence, raw scans, payload hashes, and
+  per-target disassembly/dispatch evidence.
 
 Limits of these measures: there is no hardware attestation, secure enclave, or
 out-of-binary trust anchor. The ML-DSA public key, signature, key shares, and
@@ -687,31 +748,46 @@ completion.
 
 ## Disassembly Audit and Remaining Recoverability
 
-The compiled binary was disassembled with Capstone and inspected with
-`pyelftools`; the verifier records the full numbers in
+Both compiled binaries were disassembled with Capstone and inspected with
+`pyelftools`; the verifier records the full numbers for each target in
 `out/verification-report.json`. Current observations:
 
-- **ELF:** 648,224 bytes, ELF64 LSB AArch64 `ET_EXEC`, static, 9 program
-  headers, 18 sections, `PT_GNU_RELRO` present, `PT_GNU_STACK` non-executable.
-  No `.symtab`, `.dynsym`, `.debug_*`, or `.comment`.
-- **Code volume:** 781 function ranges from `.eh_frame`; 120,688 decoded
-  instructions (482,752 bytes of `.text`); zero undecodable ranges.
-- **Control flow:** `bl=5249`, `blr=324`, `b=4036`, `br=54`, `ret=1127`,
+- **ELF (both):** ELF64 LSB AArch64 `ET_EXEC`, static, 9 program headers,
+  18 section headers (17 named), `PT_GNU_RELRO` present, `PT_GNU_STACK`
+  non-executable. No `.symtab`, `.dynsym`, `.debug_*`, or `.comment`.
+- **Sizes and pinned hashes:** Quest 3 is 648,224 bytes
+  (`ed7e56f8928691ae8f89f9a7a037bc4071b51725e641394f66070bb1c59ceeec`);
+  Quest 3S is 648,208 bytes
+  (`c683693822cb29bf92e47e58ceee91f08a2b578dce29b9479cbcfe80b506fb7b`).
+- **Code volume:** both have 781 function ranges from `.eh_frame` and zero
+  undecodable ranges. Quest 3 decodes to 120,688 instructions (482,752 decoded
+  bytes; `.text` is 529,304 bytes, `0x81398`); Quest 3S decodes to 120,684
+  instructions (482,736 decoded bytes; `.text` is 529,288 bytes, `0x81388`).
+  Quest 3S's `.data.rel.ro`, `.got`, and `.data` sections start 0x10 bytes
+  earlier than Quest 3's.
+- **Control flow (both):** `bl=5249`, `blr=324`, `b=4036`, `br=54`, `ret=1127`,
   conditional branches `7151` (`cbz=2477`, `cbnz=782`, `tbz=888`, `tbnz=689`),
   `mrs=139`, `brk=78`, `adr=1510`, `adrp=1419`, `nop=1510`.
-- **VM handler table:** 27 consecutive code pointers at `0x2bb070`; referenced
-  from `0x23eca8` (`adr x9, 0x2bb070`), loaded at `0x23ecb0`
+- **VM handler table (Quest 3):** 27 consecutive code pointers at `0x2bb070`;
+  referenced from `0x23eca8` (`adr x9, 0x2bb070`), loaded at `0x23ecb0`
   (`ldr x8, [x9, x8, lsl #3]`), dispatched at `0x23ecb4` (`blr x8`). A
   secondary jump-table branch exists at `0x23ed30` (`br x10`).
-- **State machine table:** 9 code pointers at `0x2bb1e0`; referenced from
-  `0x22aa7c`, loaded at `0x22ab20` (`ldr x8, [x28, x8, lsl #3]`), dispatched at
-  `0x22ab2c` (`blr x8`).
-- **Raw scans:** zero hits for advisory prefix, numeric component, full
+- **VM handler table (Quest 3S):** 27 consecutive code pointers at `0x2bb060`;
+  referenced from `0x23ec98` (`adr x9, 0x2bb060`), loaded at `0x23eca0`
+  (`ldr x8, [x9, x8, lsl #3]`), dispatched at `0x23eca4` (`blr x8`). A
+  secondary jump-table branch exists at `0x23ed20` (`br x10`).
+- **State machine table (Quest 3):** 9 code pointers at `0x2bb1e0`; referenced
+  from `0x22aa7c`, loaded at `0x22ab20` (`ldr x8, [x28, x8, lsl #3]`),
+  dispatched at `0x22ab2c` (`blr x8`).
+- **State machine table (Quest 3S):** 9 code pointers at `0x2bb1d0`; referenced
+  from `0x22aa7c`, loaded at `0x22ab20` (`ldr x8, [x28, x8, lsl #3]`),
+  dispatched at `0x22ab2c` (`blr x8`).
+- **Raw scans (both):** zero hits for advisory prefix, numeric component, full
   identifier, marker bytes, marker hex, neutral marker base, sensitive static
   tokens, kernel-high constant dword pattern, or build/user path probes.
-- **Remaining strings:** Rust runtime/panic metadata still includes `/rustc/`
-  and `library` strings (for example unwinding and formatting support). Seven
-  dependency panic paths were remapped to relative form such as
+- **Remaining strings (both):** Rust runtime/panic metadata still includes
+  `/rustc/` and `library` strings (for example unwinding and formatting
+  support). Seven dependency panic paths were remapped to relative form such as
   `libs\fips203-0.4.3\src\ntt.rs` and `libs\aes-0.8.4\src\soft\fixslice64.rs`.
   Three local panic paths remain relative: `src\q7k.rs`, `src\q7v.rs`, and
   `src\q7x.rs`. These contain no user name, registry layout, repository name,
@@ -751,26 +827,43 @@ python .\verify.py --report .\out\verification-report.json
 Expected result:
 
 ```text
-checks: 31/31 passed
-status: pass
+[Quest 3 / eureka]
+  checks: 29/29 passed
+[Quest 3S / panther]
+  checks: 29/29 passed
+Shared checks:
+  shared checks: 4/4 passed
+  overall checks: 62/62 passed
 ```
 
-`verify.py` scans all authored text files plus the payload and executable; its
-own search patterns are assembled at runtime so the verifier can be included in
-the clean scan. Build output under `target/` is ignored by `.gitignore`.
+The report's top-level summary records `status: pass`, 62 total checks, 4 shared
+checks, and 29/29 for each target.
+
+`verify.py` scans all authored text files plus both payload trees and both
+executables; its own search patterns are assembled at runtime so the verifier
+can be included in the clean scan. Build output under `target/` (including
+`quest3s/target/`) is ignored by `.gitignore`.
 
 Local commit workflow (do not push):
 
 ```powershell
-git status --short          # only Release/ should be untracked
+git status --short          # only Release/ should be changed
 git add Release
-git commit -m "Add hardened release tree"
+git commit -m "Add hardened release tree and Quest 3S port"
 ```
 
 ## Notes and Limitations
 
-- The runtime relies on the original device build and kernel behavior; host and
-  device checks reject other builds rather than guessing addresses.
+- Each target pins its own codename and build plus the shared verified kernel.
+  Auto-detection selects a profile only when all three match; otherwise the
+  host prompts for Quest 3 or Quest 3S and still rejects a codename, kernel, or
+  build that does not match the selected profile rather than guessing
+  addresses.
+- The Quest 3S port, payload copy, and host profile pass the build, 17 host unit
+  tests in the Quest 3S crate, and the 29 per-target verifier checks, but have
+  not yet been runtime-tested on a physical Quest 3S headset. Validate the
+  Quest 3S flow on a real headset before relying on it; the existing Quest 3
+  executable and payload are unchanged.
 - The probe is allowed once per boot, and the exploit is attempted at most three
   times per boot. Automatic retries happen only for verified clean stage-1
   misses; reboot before retrying after any failed or interrupted run, after a
@@ -782,7 +875,7 @@ git commit -m "Add hardened release tree"
   asleep before the probe and before each exploit attempt while ADB stays
   online; if the device cannot be confirmed asleep, a warning is printed and
   the flow continues.
-- The helper and manager APK must stay byte-identical; modifying them changes
-  the hashes pinned in the host script and verifier.
+- The helper and manager APK must stay byte-identical in both payload folders;
+  modifying them changes the hashes pinned in the host script and verifier.
 - This tree is additive; existing repository files and behavior outside
   `Release/` are unchanged.

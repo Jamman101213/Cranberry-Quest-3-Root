@@ -5,7 +5,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ReleaseDir = $PSScriptRoot
-$manifest = Join-Path $ReleaseDir 'Cargo.toml'
+$Quest3SDir = Join-Path $ReleaseDir 'quest3s'
+$ExpectedHashes = @{
+    'Quest 3'  = 'ed7e56f8928691ae8f89f9a7a037bc4071b51725e641394f66070bb1c59ceeec'
+    'Quest 3S' = 'c683693822cb29bf92e47e58ceee91f08a2b578dce29b9479cbcfe80b506fb7b'
+}
 
 function Find-Exe([string]$Name) {
     $cmd = Get-Command $Name -ErrorAction SilentlyContinue
@@ -80,32 +84,56 @@ try {
         "--remap-path-prefix=$cargoHome=~",
         "--remap-path-prefix=$registrySrc=libs"
     )
-    Write-Host '== host unit tests =='
-    & $cargo test --manifest-path $manifest --locked
-    if ($LASTEXITCODE -ne 0) { throw "cargo test failed (exit $LASTEXITCODE)" }
 
-    # Apply the cross-only flags now: the encoded environment form applies to
-    # all compiler invocations, so it must not be set during the host tests.
-    $env:CARGO_ENCODED_RUSTFLAGS = ($rustFlags -join $sep)
+    function Build-ReleaseTarget {
+        param(
+            [Parameter(Mandatory)][string]$Name,
+            [Parameter(Mandatory)][string]$CrateDir
+        )
+        $manifest = Join-Path $CrateDir 'Cargo.toml'
+        if (-not (Test-Path -LiteralPath $manifest)) {
+            throw "$Name manifest not found: $manifest"
+        }
 
-    Write-Host '== aarch64-unknown-linux-musl release build =='
-    & $cargo build --manifest-path $manifest --locked --release --target aarch64-unknown-linux-musl
-    if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
+        # The host test build must not inherit the cross-only flags.
+        Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
 
-    $built = Join-Path $ReleaseDir 'target\aarch64-unknown-linux-musl\release\wq7x_run'
-    if (-not (Test-Path -LiteralPath $built)) { throw "Expected build artifact missing: $built" }
-    $outDir = Join-Path $ReleaseDir 'out'
-    New-Item -ItemType Directory -Path $outDir -Force | Out-Null
-    $final = Join-Path $outDir 'wq7x_run'
-    Copy-Item -LiteralPath $built -Destination $final -Force
+        Write-Host "== $Name host unit tests =="
+        & $cargo test --manifest-path $manifest --locked
+        if ($LASTEXITCODE -ne 0) { throw "$Name cargo test failed (exit $LASTEXITCODE)" }
 
-    # .comment only names the producing compiler/linker versions; drop it.
-    & $objcopy --remove-section=.comment $final
-    if ($LASTEXITCODE -ne 0) { throw "rust-objcopy failed (exit $LASTEXITCODE)" }
+        $env:CARGO_ENCODED_RUSTFLAGS = ($rustFlags -join $sep)
 
-    $hash = (Get-FileHash -LiteralPath $final -Algorithm SHA256).Hash.ToLowerInvariant()
-    $size = (Get-Item -LiteralPath $final).Length
-    Write-Host "Built $final ($size bytes) sha256=$hash"
+        Write-Host "== $Name aarch64-unknown-linux-musl release build =="
+        & $cargo build --manifest-path $manifest --locked --release --target aarch64-unknown-linux-musl
+        if ($LASTEXITCODE -ne 0) { throw "$Name cargo build failed (exit $LASTEXITCODE)" }
+
+        $built = Join-Path $CrateDir 'target\aarch64-unknown-linux-musl\release\wq7x_run'
+        if (-not (Test-Path -LiteralPath $built)) { throw "$Name expected build artifact missing: $built" }
+        $outDir = Join-Path $CrateDir 'out'
+        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+        $final = Join-Path $outDir 'wq7x_run'
+        Copy-Item -LiteralPath $built -Destination $final -Force
+
+        # .comment only names the producing compiler/linker versions; drop it.
+        & $objcopy --remove-section=.comment $final
+        if ($LASTEXITCODE -ne 0) { throw "$Name rust-objcopy failed (exit $LASTEXITCODE)" }
+
+        $hash = (Get-FileHash -LiteralPath $final -Algorithm SHA256).Hash.ToLowerInvariant()
+        $size = (Get-Item -LiteralPath $final).Length
+        Write-Host "Built $final ($size bytes) sha256=$hash"
+
+        $expected = $ExpectedHashes[$Name]
+        if (-not $expected) {
+            throw "$Name has no pinned expected binary hash."
+        }
+        if ($hash -ne $expected) {
+            throw "$Name binary hash mismatch: got $hash, expected $expected"
+        }
+    }
+
+    Build-ReleaseTarget -Name 'Quest 3' -CrateDir $ReleaseDir
+    Build-ReleaseTarget -Name 'Quest 3S' -CrateDir $Quest3SDir
 
     if (-not $SkipVerify) {
         $python = Find-Exe 'python.exe'
