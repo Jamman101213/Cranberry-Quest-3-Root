@@ -19,8 +19,12 @@
   ends Permissive on purpose and is left that way. The KASLR probe runs once
   per boot. The exploit may be attempted up to three times per boot: a clean
   stage-1 miss is retried automatically, while a stage-2/payload failure or
-  the third miss requires a reboot. The host puts the headset display to sleep
-  before the probe and checks its sleep state before each exploit attempt.
+  the third miss requires a reboot. Before the probe the script writes a
+  dedicated per-boot record to /data/local/tmp/.hx_cranberry_boot_record
+  (checked before any root-active or SELinux check), so a second run on the
+  same boot is refused even after a failed run, HorizonX unroot, or loss of
+  the legacy exploit log. The host puts the headset display to sleep before
+  the probe and checks its sleep state before each exploit attempt.
 
   Host work is batched to keep the flow fast: one shell call for the initial
   checks, one batched `adb push --sync` for staging (unchanged files are
@@ -463,6 +467,8 @@ echo BOOT_ID=$(cat /proc/sys/kernel/random/boot_id)
 echo DEVICE=$(getprop ro.product.device)
 echo KERNEL=$(uname -r)
 echo BUILD=$(getprop ro.build.version.incremental)
+echo RECORD_STATE=$(if [ -e /data/local/tmp/.hx_cranberry_boot_record ]; then if [ -r /data/local/tmp/.hx_cranberry_boot_record ] && [ -f /data/local/tmp/.hx_cranberry_boot_record ]; then echo present; else echo unreadable; fi; else echo absent; fi)
+echo RECORD=$(head -n 1 /data/local/tmp/.hx_cranberry_boot_record 2>/dev/null)
 echo SHELL_ID=$(id)
 echo ENFORCE=$(getenforce)
 echo ENFORCE_RAW=$(cat /sys/fs/selinux/enforce)
@@ -491,6 +497,36 @@ echo PROCS_END
     }
     Write-Host "  $($DeviceProfile.Label) ($($DeviceProfile.Codename)) - kernel $kernel - build $build - boot $bootId"
 
+    # The dedicated boot record is checked before the root-active, legacy-log
+    # and SELinux checks. It is written before the probe and is never deleted
+    # by staging, the exploit, or HorizonX's unroot, so a second run on the
+    # same boot is refused even if the earlier run was interrupted halfway or
+    # the legacy exploit log was removed.
+    $recordState = Get-Marked $pre 'RECORD_STATE'
+    $recordLine = Get-Marked $pre 'RECORD'
+    if ($recordState -eq 'present') {
+        if ($recordLine -notmatch '^HX_CRANBERRY_BOOT_RECORD v1 boot=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$') {
+            throw "The Cranberry boot record /data/local/tmp/.hx_cranberry_boot_record is corrupt or unrecognized. Refusing to run on this boot. Reboot the headset; if this persists, delete that file over ADB and retry."
+        }
+        $recordBoot = $Matches[1]
+        if ($recordBoot -eq $bootId) {
+            throw "An exploit run is already recorded for this boot ($bootId) in /data/local/tmp/.hx_cranberry_boot_record. Reboot the headset before retrying."
+        }
+        Write-Host "  Ignoring stale Cranberry boot record from an earlier boot ($recordBoot)." -ForegroundColor Yellow
+    } elseif ($recordState -eq 'unreadable') {
+        throw "The Cranberry boot record /data/local/tmp/.hx_cranberry_boot_record exists but cannot be read. Refusing to run on this boot. Reboot the headset; if this persists, delete that file over ADB and retry."
+    } elseif ($recordState -ne 'absent') {
+        throw "Could not read the Cranberry boot record state ('$recordState'). Refusing to run without it."
+    }
+
+    # Older scripts kept the boot id only in cranberry_exploit.log, which
+    # staging and every exploit attempt delete. A matching legacy header is
+    # still refused before root-active or SELinux checks.
+    $prevBootLine = Get-Marked $pre 'PREV_BOOT'
+    if ($prevBootLine -match ("BOOT_ID actual=" + [regex]::Escape($bootId))) {
+        throw "An exploit run is already recorded for this boot ($bootId) in /data/local/tmp/cranberry_exploit.log. Reboot the headset before retrying."
+    }
+
     $shellIdentity = Get-Marked $pre 'SHELL_ID'
     $suId = Get-Marked $pre 'SU_ID'
     if ($shellIdentity -match 'uid=0' -or $suId -match 'uid=0') {
@@ -498,14 +534,6 @@ echo PROCS_END
         Write-Host 'Root is already active on this boot. Nothing to do.' -ForegroundColor Green
         Write-Host (($suId -split "`n" | Select-Object -First 1))
         exit 0
-    }
-
-    # The host allows one probe and up to three exploit attempts per boot in a
-    # single run. If a previous run on this boot already started the exploit,
-    # refuse rather than racing another credential swap outside those bounds.
-    $prevBootLine = Get-Marked $pre 'PREV_BOOT'
-    if ($prevBootLine -match ("BOOT_ID actual=" + [regex]::Escape($bootId))) {
-        throw "An exploit run is already recorded for this boot ($bootId). Reboot the headset before retrying."
     }
 
     # Stage 2 clears enforcing by decrementing the packed selinux_state word
@@ -661,10 +689,41 @@ echo STAGE_DONE
     Write-Host "  All $($assets.Count) staged hashes match on the device." -ForegroundColor Green
     Complete-Phase 'staging'
 
+    # Record this boot before the single-use probe. The record is written to a
+    # temporary file, moved into place atomically and read back. From this
+    # point on every failure path leaves the record behind, so a second probe
+    # or exploit run on this boot is refused even if the exploit log is gone.
+    Start-Phase
+    Write-Step 'Recording this boot before the probe'
+    $markerLine = "HX_CRANBERRY_BOOT_RECORD v1 boot=$bootId"
+    $markerPath = "$Tmp/.hx_cranberry_boot_record"
+    $markerTmp = "$Tmp/.hx_cranberry_boot_record.tmp"
+    $markerCmd = @'
+B=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+if [ "$B" != "__BOOT__" ]; then echo "MARKER_BOOT_CHANGED=$B"; exit 0; fi
+rm -f __TMP__ 2>/dev/null
+printf '%s\n' '__LINE__' > __TMP__ 2>/dev/null || { echo MARKER_WRITE_FAILED=1; exit 0; }
+chmod 644 __TMP__ 2>/dev/null
+mv -f __TMP__ __PATH__ 2>/dev/null || { echo MARKER_MOVE_FAILED=1; exit 0; }
+echo MARKER_WRITTEN=1
+cat __PATH__ 2>/dev/null
+'@
+    $markerCmd = $markerCmd.Replace('__BOOT__', $bootId).Replace('__TMP__', $markerTmp).Replace('__PATH__', $markerPath).Replace('__LINE__', $markerLine)
+    $markerOut = Sh $markerCmd
+    $markerBootChanged = Get-Marked $markerOut 'MARKER_BOOT_CHANGED'
+    if ($markerBootChanged) {
+        throw "The headset boot id changed before the probe (expected $bootId, now '$markerBootChanged'). Start again on the current boot."
+    }
+    if ((Get-Marked $markerOut 'MARKER_WRITTEN') -ne '1' -or $markerOut -notmatch ('(?m)^' + [regex]::Escape($markerLine) + '\s*$')) {
+        throw "Could not write and read back the per-boot boot record $markerPath. Refusing to run the probe without it. Output: $markerOut"
+    }
+    $script:Touched = $true
+    Write-Host "  Boot record written and read back: $markerLine"
+    Complete-Phase 'record'
+
     # The race is sensitive to background load. Put the display to sleep
-    # before spending the single per-boot probe. This is still before
-    # $script:Touched, so a transient ADB failure here is retried safely and
-    # no probe or exploit has run yet.
+    # before spending the single per-boot probe. The boot record is already in
+    # place, so a transient ADB failure here stops the run safely.
     $null = Confirm-DeviceAsleep 'before the probe'
 
     Start-Phase
@@ -962,7 +1021,7 @@ sha256sum $P
                 Write-Host $tail
             }
         } catch { }
-        Write-Host 'A probe or exploit ran on this boot. Reboot the headset before retrying.' -ForegroundColor Yellow
+        Write-Host 'This boot is recorded as having started a probe or exploit run. Reboot the headset before retrying.' -ForegroundColor Yellow
     } else {
         Write-Host 'No probe or exploit was run on the device.' -ForegroundColor Yellow
     }
